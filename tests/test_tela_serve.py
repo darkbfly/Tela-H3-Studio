@@ -1,0 +1,260 @@
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from fastapi import HTTPException
+
+from studio import app as tela
+from studio.routes import system_ops_routes as sr
+from studio.services.tela_server import (
+    TelaServeFallbackError,
+    TelaServeManager,
+    translate_tela_render_cmd_to_serve,
+)
+
+
+class _MockTelaServe:
+    def __init__(self, *, reject_video_400: bool = False, video_bytes: bytes = b"FAKE_MP4"):
+        self.reject_video_400 = reject_video_400
+        self.video_bytes = video_bytes
+        self.received_posts: list[tuple[str, dict]] = []
+        self.deleted_jobs: list[str] = []
+        self.poll_count = 0
+        self._lock = threading.Lock()
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def _send_json(self, code: int, obj: dict):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/health":
+                    self._send_json(200, {
+                        "ok": True,
+                        "ready": True,
+                        "vram_loaded": True,
+                        "idle_unload_seconds": 300,
+                        "gpu": "MockGPU",
+                        "version": "0.5.26",
+                        "vram_free_mb": 12000,
+                        "vram_total_mb": 16375,
+                    })
+                    return
+                if self.path == "/v1/videos/job_1":
+                    with parent._lock:
+                        parent.poll_count += 1
+                        cnt = parent.poll_count
+                    status = "completed" if cnt >= 2 else "running"
+                    self._send_json(200, {"id": "job_1", "status": status})
+                    return
+                if self.path == "/v1/videos/job_1/content":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(parent.video_bytes)))
+                    self.end_headers()
+                    self.wfile.write(parent.video_bytes)
+                    return
+                self._send_json(404, {"error": "not_found"})
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                with parent._lock:
+                    parent.received_posts.append((self.path, body))
+                if self.path == "/v1/videos":
+                    if parent.reject_video_400:
+                        self._send_json(400, {"error": {"code": "invalid_request", "message": "unsupported"}})
+                        return
+                    self._send_json(202, {"id": "job_1", "status": "queued"})
+                    return
+                if self.path == "/v1/images/generations":
+                    png_b64 = base64.b64encode(b"FAKE_PNG").decode("ascii")
+                    self._send_json(200, {"data": [{"b64_json": png_b64}]})
+                    return
+                self._send_json(404, {"error": "not_found"})
+
+            def do_DELETE(self):
+                if self.path.startswith("/v1/videos/"):
+                    with parent._lock:
+                        parent.deleted_jobs.append(self.path)
+                    self._send_json(200, {"deleted": True})
+                    return
+                self._send_json(404, {"error": "not_found"})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(2)
+
+
+class TelaServeTests(unittest.TestCase):
+    def test_config_persists_and_validates_tela_serve_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "studio_config.json"
+            with patch.object(tela, "CONFIG_FILE", cfg_path):
+                r = tela.api_save_settings(tela.SettingsReq(
+                    tela_serve_enabled=True,
+                    tela_serve_port=18765,
+                    tela_serve_idle_unload=600,
+                ))
+                self.assertTrue(r["ok"])
+                cfg = tela.load_config()
+                self.assertTrue(cfg["tela_serve_enabled"])
+                self.assertEqual(cfg["tela_serve_port"], 18765)
+                self.assertEqual(cfg["tela_serve_idle_unload"], 600)
+                with self.assertRaises(HTTPException) as ctx:
+                    tela.api_save_settings(tela.SettingsReq(tela_serve_port=80))
+                self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_translate_standard_video_and_startup_flags_and_prompt_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_file = Path(tmp) / "p.txt"
+            prompt_file.write_text("Cinematic waves at sunset", encoding="utf-8")
+            ref_img = Path(tmp) / "ref.png"
+            ref_img.write_bytes(b"\x89PNGFAKE")
+            cmd = [
+                "tela.exe", "render",
+                "--models", tmp,
+                "--device", "0",
+                "--checkpoint", "minimax-h3-fl2va-int4.safetensors",
+                "--quant", "dit=w4a8",
+                "--text-encoder", "te.safetensors",
+                "--vram-budget", "12G",
+                "--prompt", f"@{prompt_file}",
+                "--prompt-neg", "blurry",
+                "--size", "1280x736",
+                "--frames", "121",
+                "--steps", "8",
+                "--sampler", "euler",
+                "--cfg", "1.0",
+                "--shift", "6/3",
+                "--audio", "generate",
+                "--lora", "lightx2v.safetensors:1.0:branch",
+                "--spark", "on",
+                "--step-cache", "off",
+                "--first-frame", str(ref_img),
+                "--crf", "16",
+                "--pix-fmt", "yuv420p",
+                "--metadata", "embed",
+                "-o", str(Path(tmp) / "out.mp4"),
+            ]
+            ep, payload, startup, out_p, reason = translate_tela_render_cmd_to_serve(cmd)
+            self.assertEqual(ep, "/v1/videos")
+            self.assertEqual(reason, "")
+            self.assertEqual(payload["model"], "minimax-h3-fl2va-int4.safetensors")
+            self.assertEqual(payload["prompt"], "Cinematic waves at sunset")
+            self.assertEqual(payload["prompt_neg"], "blurry")
+            self.assertEqual(payload["frames"], 121)
+            self.assertEqual(payload["steps"], 8)
+            self.assertEqual(payload["cfg"], 1.0)
+            self.assertEqual(payload["audio"], "generate")
+            self.assertEqual(payload["lora"], "lightx2v.safetensors:1.0:branch")
+            self.assertTrue(payload["first_frame"].startswith("data:image/png;base64,"))
+            self.assertIn("--quant", startup)
+            self.assertIn("--text-encoder", startup)
+            self.assertIn("--vram-budget", startup)
+            self.assertTrue(out_p.endswith("out.mp4"))
+
+    def test_translate_unsupported_flags_and_image_t2i(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_mp4 = str(Path(tmp) / "out.mp4")
+            for extra in (
+                ["--shots", "s.json"],
+                ["--latent-upscaler", "3d_conv_v1"],
+                ["--upscaler", "relayvsr"],
+                ["--controlnet", "cn.safetensors"],
+                ["--dwd-adapter", "dwd.safetensors"],
+                ["--canvas", "c.png"],
+                ["--audio", "custom.wav"],
+            ):
+                ep, payload, _, _, reason = translate_tela_render_cmd_to_serve([
+                    "tela.exe", "render", "--checkpoint", "m.safetensors", "--prompt", "hi", *extra, "-o", out_mp4
+                ])
+                self.assertIsNone(ep)
+                self.assertIsNone(payload)
+                self.assertTrue(reason)
+
+            # Missing checkpoint for video -> fallback
+            ep, _, _, _, reason = translate_tela_render_cmd_to_serve([
+                "tela.exe", "render", "--prompt", "hi", "-o", out_mp4
+            ])
+            self.assertIsNone(ep)
+            self.assertIn("checkpoint", reason)
+
+            # Text-to-image -> /v1/images/generations
+            out_png = str(Path(tmp) / "out.png")
+            ep_i, pay_i, _, _, err_i = translate_tela_render_cmd_to_serve([
+                "tela.exe", "render", "--checkpoint", "m.safetensors", "--prompt", "a cat", "--size", "1024x1024", "-o", out_png
+            ])
+            self.assertEqual(ep_i, "/v1/images/generations")
+            self.assertEqual(err_i, "")
+            self.assertEqual(pay_i["response_format"], "b64_json")
+
+    def test_submit_video_and_image_and_fallback_against_mock_server(self):
+        with _MockTelaServe(video_bytes=b"MP4_OK") as srv, tempfile.TemporaryDirectory() as tmp:
+            mgr = TelaServeManager()
+            mgr._port = srv.port
+            out_mp4 = Path(tmp) / "video.mp4"
+            with patch.object(mgr, "ensure_started", return_value={"running": True}):
+                res = mgr.submit_video_job(
+                    {"model": "m.safetensors", "prompt": "hi"},
+                    out_mp4,
+                    poll_interval=0.05,
+                )
+            self.assertTrue(res["ok"])
+            self.assertEqual(out_mp4.read_bytes(), b"MP4_OK")
+            self.assertEqual(srv.deleted_jobs, ["/v1/videos/job_1"])
+
+            out_png = Path(tmp) / "img.png"
+            with patch.object(mgr, "ensure_started", return_value={"running": True}):
+                res_i = mgr.submit_image_job({"prompt": "cat", "response_format": "b64_json"}, out_png)
+            self.assertTrue(res_i["ok"])
+            self.assertEqual(out_png.read_bytes(), b"FAKE_PNG")
+
+        with _MockTelaServe(reject_video_400=True) as srv_fb, tempfile.TemporaryDirectory() as tmp:
+            mgr = TelaServeManager()
+            mgr._port = srv_fb.port
+            out_mp4 = Path(tmp) / "fb.mp4"
+            logs: list[str] = []
+            with patch.object(mgr, "ensure_started", return_value={"running": True}):
+                rc = mgr.try_run_render_cmd(
+                    ["tela.exe", "render", "--checkpoint", "m.safetensors", "--prompt", "hi", "-o", str(out_mp4)],
+                    cfg={"tela_serve_enabled": True},
+                    log_cb=logs.append,
+                )
+            self.assertIsNone(rc)
+            self.assertTrue(any("自动回退至 tela render" in m for m in logs))
+
+            with patch.object(mgr, "ensure_started", return_value={"running": True}):
+                with self.assertRaises(TelaServeFallbackError):
+                    mgr.submit_video_job({"model": "m.safetensors", "prompt": "hi"}, out_mp4)
+
+    def test_status_route_when_stopped(self):
+        st = sr.api_tela_serve_status()
+        self.assertIn("running", st)
+        self.assertFalse(st["running"])
+
+
+if __name__ == "__main__":
+    unittest.main()

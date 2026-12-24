@@ -3352,6 +3352,26 @@
           <button type="button" class="btn btn-sm" onclick="document.getElementById('cfgTelaBinDir').value=''">恢复默认</button>
         </div>
       </div>
+      <div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--soft);display:flex;flex-direction:column;gap:8px;">
+        <div class="sw-row" style="margin:0;">
+          <span>启用常驻引擎服务 (<code class="mono">tela serve</code>) — 复用显存/内存，减少重复加载模型</span>
+          <label class="sw"><input type="checkbox" id="cfgTelaServeEnabled" /><span class="sw-bg"></span></label>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <label style="font-size:12px;color:var(--ink-2);display:inline-flex;align-items:center;gap:5px;">
+            端口
+            <input type="number" id="cfgTelaServePort" min="1024" max="65535" value="8765" style="width:92px;background:var(--surface);" />
+          </label>
+          <label style="font-size:12px;color:var(--ink-2);display:inline-flex;align-items:center;gap:5px;">
+            空闲卸载（秒，0=不卸载）
+            <input type="number" id="cfgTelaServeIdleUnload" min="0" max="86400" value="300" style="width:92px;background:var(--surface);" />
+          </label>
+          <button type="button" class="btn btn-sm btn-blue" onclick="startTelaServe(this)">启动常驻</button>
+          <button type="button" class="btn btn-sm" onclick="stopTelaServe(this)">停止并释放显存</button>
+          <button type="button" class="btn btn-sm" onclick="refreshTelaServeStatus()">刷新状态</button>
+        </div>
+        <div class="sub mono" id="cfgTelaServeStatus">状态：未检测</div>
+      </div>
         <div class="sw-row">
           <span>允许只读复用 ComfyUI 目录已有 H3 模型 (<code class="mono">COMFYUI_MODELS</code>)</span>
           <label class="sw"><input type="checkbox" id="cfgComfyFallback" checked /><span class="sw-bg"></span></label>
@@ -3600,6 +3620,37 @@
             </div>
           </div>
           <div class="sub" id="cfgLlmStatus"></div>
+        </div>
+        <div class="cfg-section">
+          <div class="lbl" style="margin:0;">
+            <span>AI 写词系统提示词（自定义附加）</span>
+            <span class="sub">留空使用内置官方规范；填写后以高优先级追加到系统提示词末尾</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
+            <div>
+              <div class="lbl" style="margin-bottom:4px;">
+                <span>视频 / 换人模式（默认内置为英文规范）</span>
+                <span style="display:flex;gap:5px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm" onclick="applyLlmSysPromptPreset('cfgLlmSysPromptVideo', 'Please write all descriptive prose in Simplified Chinese, while keeping required lowercase English section headers (e.g. integrated_multimodal_description:, overall_soundscape:, non_diegetic_music:) and <Picture N> / <Video N> / <Audio N> tags intact.')">设为中文输出</button>
+                  <button type="button" class="btn btn-sm" onclick="applyLlmSysPromptPreset('cfgLlmSysPromptVideo', 'Please write all output in fluent English, keeping all required section headers and <Picture N> / <Video N> / <Audio N> tags intact.')">设为英文输出</button>
+                  <button type="button" class="btn btn-sm" onclick="applyLlmSysPromptPreset('cfgLlmSysPromptVideo', '')">清空</button>
+                </span>
+              </div>
+              <textarea id="cfgLlmSysPromptVideo" rows="3" placeholder="可选：例如要求用简体中文描述、偏电影感镜头语言、少用形容词堆砌等（请保留段落头与 <Picture N> 标签规则）"></textarea>
+            </div>
+            <div>
+              <div class="lbl" style="margin-bottom:4px;">
+                <span>图像模式（默认有草稿随草稿语言）</span>
+                <span style="display:flex;gap:5px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm" onclick="applyLlmSysPromptPreset('cfgLlmSysPromptImage', 'Always write the final still-image caption in Simplified Chinese, while keeping any requested quoted text and <Picture N> tags verbatim.')">设为中文输出</button>
+                  <button type="button" class="btn btn-sm" onclick="applyLlmSysPromptPreset('cfgLlmSysPromptImage', 'Always write the final still-image caption in fluent English, while keeping any requested quoted text and <Picture N> tags verbatim.')">设为英文输出</button>
+                  <button type="button" class="btn btn-sm" onclick="applyLlmSysPromptPreset('cfgLlmSysPromptImage', '')">清空</button>
+                </span>
+              </div>
+              <textarea id="cfgLlmSysPromptImage" rows="3" placeholder="可选：例如要求统一输出简体中文或英文、指定摄影/光影描写风格等"></textarea>
+            </div>
+          </div>
+          <div class="sub">提示：MiniMax-H3 视频模型原生对英文结构化提示词理解最稳；如改为中文输出，建议保留英文段落头以确保格式校验通过。</div>
         </div>
         <div class="cfg-section">
           <div class="lbl" style="margin:0;"><span>FFmpeg 音视频组件与系统环境变量</span></div>

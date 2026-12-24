@@ -1302,6 +1302,17 @@ def _build_h3_video_prompt_rules(seconds: float, req_beats: int, *, is_multiref:
     )
 
 
+def _append_custom_system_prompt(base_prompt: str, custom_prompt: Any) -> str:
+    extra = str(custom_prompt or "").strip()
+    if not extra:
+        return base_prompt
+    return (
+        f"{base_prompt.rstrip()}\n\n"
+        "=== USER CUSTOM SYSTEM INSTRUCTIONS (HIGH PRIORITY) ===\n"
+        f"{extra[:8000]}"
+    )
+
+
 def _execute_h3_skill_chat(
     *,
     cfg: dict[str, Any],
@@ -1324,6 +1335,7 @@ def _execute_h3_skill_chat(
             eff_sec=eff_sec,
             req_beats=req_beats,
         )
+        sys_prompt = _append_custom_system_prompt(sys_prompt, cfg.get("llm_system_prompt_video"))
     except H3SkillError as exc:
         raise HTTPException(
             status_code=500,
@@ -2057,6 +2069,7 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
     sys_prompt = sys_prompt + " " + app_attr("_image_caption_language_rule", _image_caption_language_rule)(
         getattr(req, "language", "") or ""
     )
+    sys_prompt = _append_custom_system_prompt(sys_prompt, cfg.get("llm_system_prompt_image"))
 
     raw_out, used_model = app_attr("_invoke_llm_chat", _invoke_llm_chat)(
         cfg,
@@ -2252,6 +2265,7 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
             f"{type_hint}{turnaround_hint}{swap_extra_hint}"
             f"Start with 'Replace {target_subject} in <Video 1> with the character from <Picture 1>', repeating the same actions. {bg_clause}{swap_scene_hint} Output ONLY the prompt."
         )
+        sys_prompt = _append_custom_system_prompt(sys_prompt, cfg.get("llm_system_prompt_video"))
     elif req.mode == "viggle_edit":
         sys_prompt = (
             "You are a video editing prompt engineer for Viggle Remake (sfumato-ai/tela). "
@@ -2259,6 +2273,7 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
             f"describing the exact visual edit while preserving camera motion, lighting consistency, and any <Picture N> / <Video 1> tags.{swap_scene_hint} "
             "Output ONLY the prompt text with no markdown fences."
         )
+        sys_prompt = _append_custom_system_prompt(sys_prompt, cfg.get("llm_system_prompt_video"))
     else:
         img_cnt = max(0, int(req.image_count or (1 if req.has_ref_image else 0)))
         img_pics = ", ".join(f"<Picture {i}>" for i in range(1, img_cnt + 1))
@@ -2273,6 +2288,7 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
         sys_prompt = sys_prompt + " " + app_attr("_image_caption_language_rule", _image_caption_language_rule)(
             getattr(req, "language", "") or ""
         )
+        sys_prompt = _append_custom_system_prompt(sys_prompt, cfg.get("llm_system_prompt_image"))
 
     raw_out, used_model = app_attr("_invoke_llm_chat", _invoke_llm_chat)(
         cfg,

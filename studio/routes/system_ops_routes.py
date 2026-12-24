@@ -34,6 +34,7 @@ from studio.schemas import (
     UpdateSkipReq,
 )
 from studio.services.completion_notify import send_test_notification
+from studio.services.tela_server import TELA_SERVE
 from studio.services.model_env_ops import (
     _build_mcp_status,
     _delete_refmod_file,
@@ -270,6 +271,26 @@ def api_integrity_status() -> dict[str, Any]:
     return app_attr("verify_studio_integrity", verify_studio_integrity)(trigger="status")
 
 
+@router.get("/api/tela-serve/status")
+def api_tela_serve_status() -> dict[str, Any]:
+    return TELA_SERVE.status()
+
+
+@router.post("/api/tela-serve/start")
+def api_tela_serve_start() -> dict[str, Any]:
+    try:
+        st = TELA_SERVE.ensure_started()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"ok": True, "serve": st}
+
+
+@router.post("/api/tela-serve/stop")
+def api_tela_serve_stop() -> dict[str, Any]:
+    st = TELA_SERVE.stop()
+    return {"ok": True, "serve": st}
+
+
 @router.post("/api/integrity/verify")
 def api_integrity_verify(req: IntegrityVerifyReq | None = None) -> dict[str, Any]:
     app_attr("clear_integrity_cache", clear_integrity_cache)()
@@ -304,6 +325,9 @@ __all__ = [
     "api_scan_model_directory",
     "api_setup_comfyui",
     "api_setup_newbie",
+    "api_tela_serve_start",
+    "api_tela_serve_status",
+    "api_tela_serve_stop",
     "api_update_ack_result",
     "api_update_check",
     "api_update_prepare",

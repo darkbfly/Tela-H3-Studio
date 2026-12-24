@@ -979,6 +979,61 @@ const _LLM_API_PRESETS = {
   openrouter: ['https://openrouter.ai/api/v1', 'google/gemini-2.5-flash', '已填入 OpenRouter：支持多种看图与写词模型。'],
   ollama: ['http://127.0.0.1:11434/v1', '', '已填入本地 Ollama（API Key 可留空，请点拉取选模型）。'],
 };
+export async function refreshTelaServeStatus() {
+  const el = document.getElementById('cfgTelaServeStatus');
+  if (!el) return null;
+  try {
+    const st = await callApiJson('/api/tela-serve/status');
+    if (st?.running) {
+      const mem = st.vram_loaded ? '已常驻' : '待机未加载';
+      const free = st.vram_free_mb != null ? ` · 剩余显存 ${st.vram_free_mb} MB` : '';
+      el.textContent = `状态：运行中 (PID ${st.pid}, ${st.url}) · 模型：${mem}${free} · 空闲卸载 ${st.idle_unload_seconds}s`;
+    } else if (st?.starting) {
+      el.textContent = `状态：启动中 (PID ${st.pid})…`;
+    } else {
+      el.textContent = `状态：未启动${st?.last_error ? `（${st.last_error}）` : ''}`;
+    }
+    return st;
+  } catch (err) {
+    el.textContent = `状态：检测失败（${err.message}）`;
+    return null;
+  }
+}
+
+export async function startTelaServe(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await callApiJson('/api/tela-serve/start', { method: 'POST' });
+    toast('常驻引擎服务已启动（--start-free，首次请求后驻留显存）');
+    await refreshTelaServeStatus();
+  } catch (err) {
+    toast(err.message);
+    await refreshTelaServeStatus();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function stopTelaServe(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await callApiJson('/api/tela-serve/stop', { method: 'POST' });
+    toast('已停止常驻引擎服务并释放显存');
+    await refreshTelaServeStatus();
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export function applyLlmSysPromptPreset(targetId, text) {
+  const el = document.getElementById(targetId);
+  if (!el) return;
+  el.value = String(text || '');
+  toast(text ? '已填入系统提示词模板，点击保存后生效' : '已清空自定义系统提示词（将使用内置默认）');
+}
+
 export function applyLlmApiPreset(id) {
   const p = _LLM_API_PRESETS[id];
   if (!p) return;
@@ -1061,6 +1116,9 @@ export function captureSettingsSnapshot() {
   return JSON.stringify({
     models_dir: String(g('cfgModelsDir')?.value || '').trim(),
     tela_bin_dir: String(g('cfgTelaBinDir')?.value || '').trim(),
+    tela_serve_enabled: !!g('cfgTelaServeEnabled')?.checked,
+    tela_serve_port: String(g('cfgTelaServePort')?.value || '8765').trim(),
+    tela_serve_idle_unload: String(g('cfgTelaServeIdleUnload')?.value || '300').trim(),
     comfyui_fallback: g('cfgComfyFallback')?.checked !== false,
     download_source: normalizeModelDownloadSource(g('cfgDownloadSource')?.value || 'auto'),
     download_proxy: String(g('cfgDownloadProxy')?.value || '').trim(),
@@ -1083,6 +1141,8 @@ export function captureSettingsSnapshot() {
     llm_key: String(g('cfgLlmKey')?.value || '').trim(),
     llm_model: String(g('cfgLlmModel')?.value || '').trim(),
     llm_auto: g('cfgLlmAuto')?.checked !== false, llm_auto_unload: !!g('cfgLlmAutoUnload')?.checked,
+    llm_system_prompt_video: String(g('cfgLlmSysPromptVideo')?.value || '').trim(),
+    llm_system_prompt_image: String(g('cfgLlmSysPromptImage')?.value || '').trim(),
     mcp_port: String(g('cfgMcpPort')?.value || ''),
     auto_check_update: g('cfgAutoCheckUpdate')?.checked !== false,
     update_mirror: String(g('cfgUpdateMirror')?.value || '').trim()
@@ -1096,6 +1156,10 @@ export function fillSettingsModal() {
   const env = store.appStatus?.env || {};
   document.getElementById('cfgModelsDir').value = c.models_dir || '';
   const tbEl = document.getElementById('cfgTelaBinDir'); if (tbEl) tbEl.value = c.tela_bin_dir || '';
+  const tsEn = document.getElementById('cfgTelaServeEnabled'); if (tsEn) tsEn.checked = !!c.tela_serve_enabled;
+  const tsPort = document.getElementById('cfgTelaServePort'); if (tsPort) tsPort.value = String(c.tela_serve_port || 8765);
+  const tsIdle = document.getElementById('cfgTelaServeIdleUnload'); if (tsIdle) tsIdle.value = String(c.tela_serve_idle_unload ?? 300);
+  refreshTelaServeStatus().catch(() => {});
   const tbSt = document.getElementById('cfgTelaBinStatus'); if (tbSt) tbSt.textContent = env.effective_tela_exe ? `当前：${env.effective_tela_exe}${env.doctor?.tela_version ? ` (v${env.doctor.tela_version})` : ''}` : '';
   document.getElementById('cfgVramPolicy').value = c.vram_policy || 'auto';
   const tqEl = document.getElementById('cfgTextQuant');
@@ -1141,6 +1205,8 @@ export function fillSettingsModal() {
   document.getElementById('cfgLlmKey').placeholder = c.has_llm_key ? '已保存 API Key（留空保持不变）' : '填写 API Key（本地 Ollama 可留空）';
   document.getElementById('cfgLlmModel').value = c.llm_model || '';
   document.getElementById('cfgLlmAuto').checked = c.llm_auto_analyze !== false; const auEl = document.getElementById('cfgLlmAutoUnload'); if (auEl) auEl.checked = !!c.llm_auto_unload;
+  const spvEl = document.getElementById('cfgLlmSysPromptVideo'); if (spvEl) spvEl.value = c.llm_system_prompt_video || '';
+  const spiEl = document.getElementById('cfgLlmSysPromptImage'); if (spiEl) spiEl.value = c.llm_system_prompt_image || '';
   document.getElementById('cfgLlmStatus').textContent = '';
   const autoUpdEl = document.getElementById('cfgAutoCheckUpdate');
   if (autoUpdEl) autoUpdEl.checked = c.auto_check_update !== false;
@@ -1333,6 +1399,9 @@ export async function saveSettings(opts = {}) {
     const payload = {
       models_dir: document.getElementById('cfgModelsDir').value.trim(),
       tela_bin_dir: (document.getElementById('cfgTelaBinDir')?.value || '').trim(),
+      tela_serve_enabled: !!document.getElementById('cfgTelaServeEnabled')?.checked,
+      tela_serve_port: Math.max(1024, Math.min(65535, Number(document.getElementById('cfgTelaServePort')?.value || 8765))),
+      tela_serve_idle_unload: Math.max(0, Math.min(86400, Number(document.getElementById('cfgTelaServeIdleUnload')?.value ?? 300))),
       gpu_device: Math.max(0, Number(document.getElementById('cfgGpuSel')?.value || 0)),
       vram_policy: document.getElementById('cfgVramPolicy').value,
       vram_budget_mode: store.cfgVramBudgetMode,
@@ -1355,6 +1424,8 @@ export async function saveSettings(opts = {}) {
       llm_api_key: keyVal || null,
       llm_model: document.getElementById('cfgLlmModel').value.trim(),
       llm_auto_analyze: document.getElementById('cfgLlmAuto').checked, llm_auto_unload: !!document.getElementById('cfgLlmAutoUnload')?.checked,
+      llm_system_prompt_video: String(document.getElementById('cfgLlmSysPromptVideo')?.value || '').trim(),
+      llm_system_prompt_image: String(document.getElementById('cfgLlmSysPromptImage')?.value || '').trim(),
       auto_check_update: document.getElementById('cfgAutoCheckUpdate')?.checked !== false,
       update_mirror: (document.getElementById('cfgUpdateMirror')?.value || '').trim(),
       model_download_source: normalizeModelDownloadSource(document.getElementById('cfgDownloadSource')?.value || 'auto'),
@@ -1816,6 +1887,10 @@ registerActions({
   scanLocalAiAgents,
   selectLocalAiAgent,
   applyLlmApiPreset,
+  applyLlmSysPromptPreset,
+  refreshTelaServeStatus,
+  startTelaServe,
+  stopTelaServe,
   fetchLlmModels,
   testLlmConn,
   onRamBudgetModeChange,

@@ -64,6 +64,7 @@ from studio.schemas import (
 from studio.services.auto_shutdown import AUTO_SHUTDOWN
 from studio.services.comfy_llm import describe_extra_ref_role
 from studio.services.completion_notify import COMPLETION_NOTIFY
+from studio.services.tela_server import TELA_SERVE
 from studio.services.media_gallery import (
     _color_match_image,
     _current_task_elapsed,
@@ -1375,6 +1376,15 @@ def _run_tela_cmd_with_relayvsr_chunking(
     """Runs a Tela CLI command; uses native O(1) RelayVSR streaming on tela>=0.5.26 or FFmpeg chunking fallback/custom."""
     is_relay, in_idx, out_idx = _locate_relayvsr_io_indices(cmd, pixel_upscale_meta=pixel_upscale_meta)
     if not is_relay or tasks is None:
+        if tasks is not None:
+            serve_rc = TELA_SERVE.try_run_render_cmd(
+                cmd,
+                cfg=app_attr("load_config", load_config)(),
+                log_cb=tasks.log,
+                cancel_cb=lambda: bool(getattr(tasks, "cancel_flag", False)),
+            )
+            if serve_rc is not None:
+                return serve_rc
         return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
     mode_low = (chunk_mode or "auto").strip().lower()

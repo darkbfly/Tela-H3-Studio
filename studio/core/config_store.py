@@ -590,6 +590,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "user_ui_mode": "beginner",  # beginner | pro
     "models_dir": "",
     "tela_bin_dir": "",
+    "tela_serve_enabled": False,
+    "tela_serve_port": 8765,
+    "tela_serve_idle_unload": 300,
     "extra_models_dirs": [],
     "gpu_device": 0,
     "vram_policy": "auto",  # auto | quality | speed | low_vram
@@ -613,6 +616,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "llm_model": "deepseek-chat",
     "llm_auto_analyze": True,
     "llm_auto_unload": False,
+    "llm_system_prompt_video": "",
+    "llm_system_prompt_image": "",
     "auto_check_update": True,
     "update_mirror": "",
     "model_download_source": "auto",  # auto | hf_mirror | huggingface | modelscope
@@ -660,6 +665,10 @@ def load_config() -> dict[str, Any]:
     cfg["ram_budget_custom_gb"] = max(0.0, round(_safe_float(cfg.get("ram_budget_custom_gb"), 0.0), 1))
     cfg["spill_dir"] = str(cfg.get("spill_dir") or "").strip()
     cfg["tela_bin_dir"] = str(cfg.get("tela_bin_dir") or "").strip().strip('"')
+    cfg["tela_serve_enabled"] = bool(cfg.get("tela_serve_enabled", False))
+    serve_port_v = _safe_int(cfg.get("tela_serve_port"), 8765)
+    cfg["tela_serve_port"] = serve_port_v if 1024 <= serve_port_v <= 65535 else 8765
+    cfg["tela_serve_idle_unload"] = max(0, min(86400, _safe_int(cfg.get("tela_serve_idle_unload"), 300)))
     cfg["text_quant"] = app_attr("_normalize_text_quant", _normalize_text_quant)(str(cfg.get("text_quant") or "auto"))
     cfg["text_int4"] = cfg["text_quant"] == "int4"
     cfg["preview_mode"] = app_attr("_normalize_preview_mode", _normalize_preview_mode)(cfg.get("preview_mode"))
@@ -670,6 +679,8 @@ def load_config() -> dict[str, Any]:
     cfg["llm_provider"] = "local_agent" if str(cfg.get("llm_provider") or "").strip().lower() == "local_agent" else "api"
     cfg["llm_local_agent"] = str(cfg.get("llm_local_agent") or "auto").strip().lower() or "auto"
     cfg["llm_local_agent_model"] = str(cfg.get("llm_local_agent_model") or "").strip()
+    cfg["llm_system_prompt_video"] = str(cfg.get("llm_system_prompt_video") or "").strip()[:8000]
+    cfg["llm_system_prompt_image"] = str(cfg.get("llm_system_prompt_image") or "").strip()[:8000]
     cfg["extra_models_dirs"] = app_attr("_normalize_extra_models_dirs", _normalize_extra_models_dirs)(
         cfg.get("extra_models_dirs"), str(cfg.get("models_dir") or "")
     )

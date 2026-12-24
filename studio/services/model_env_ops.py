@@ -1747,6 +1747,15 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
             cfg["tela_bin_dir"] = ""
         tela_bin_touched = True
         need_inv_caches = True
+    if req.tela_serve_enabled is not None:
+        cfg["tela_serve_enabled"] = bool(req.tela_serve_enabled)
+    if req.tela_serve_port is not None:
+        sp_val = int(req.tela_serve_port)
+        if not (1024 <= sp_val <= 65535):
+            raise HTTPException(status_code=400, detail="常驻服务端口必须在 1024-65535 之间")
+        cfg["tela_serve_port"] = sp_val
+    if req.tela_serve_idle_unload is not None:
+        cfg["tela_serve_idle_unload"] = max(0, min(86400, int(req.tela_serve_idle_unload)))
     if req.gpu_device is not None:
         cfg["gpu_device"] = max(0, int(req.gpu_device))
         need_inv_caches = True
@@ -1888,6 +1897,10 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["llm_auto_analyze"] = bool(req.llm_auto_analyze)
     if req.llm_auto_unload is not None:
         cfg["llm_auto_unload"] = bool(req.llm_auto_unload)
+    if req.llm_system_prompt_video is not None:
+        cfg["llm_system_prompt_video"] = str(req.llm_system_prompt_video or "").strip()[:8000]
+    if req.llm_system_prompt_image is not None:
+        cfg["llm_system_prompt_image"] = str(req.llm_system_prompt_image or "").strip()[:8000]
     if req.auto_check_update is not None:
         cfg["auto_check_update"] = bool(req.auto_check_update)
     if req.update_mirror is not None:

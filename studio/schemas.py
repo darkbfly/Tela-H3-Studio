@@ -200,6 +200,9 @@ class DeleteRefModReq(MigratedModel):
 class SettingsReq(MigratedModel):
     models_dir: str | None = None
     tela_bin_dir: str | None = None
+    tela_serve_enabled: bool | None = None
+    tela_serve_port: int | None = None
+    tela_serve_idle_unload: int | None = None
     gpu_device: int | None = None
     vram_policy: str | None = None
     vram_budget_mode: str | None = None  # recommended | low | high | custom | unlimited
@@ -225,6 +228,8 @@ class SettingsReq(MigratedModel):
     llm_model: str | None = None
     llm_auto_analyze: bool | None = None
     llm_auto_unload: bool | None = None
+    llm_system_prompt_video: str | None = None
+    llm_system_prompt_image: str | None = None
     auto_check_update: bool | None = None
     update_mirror: str | None = None
     model_download_source: str | None = None
