@@ -164,11 +164,13 @@ class DownloadBundleReq(MigratedModel):
     precision: str = "auto"  # auto | nvfp4 | int4 | int8
     playstyles: list[str] = ["swap"]  # swap | image | video
     download_source: str | None = None  # auto | hf_mirror | huggingface | modelscope
+    download_proxy: str | None = None  # "" | http://... | https://... | socks5://... | socks5h://...
 
 
 class DownloadReq(MigratedModel):
     model_ids: list[str]
     download_source: str | None = None  # auto | hf_mirror | huggingface | modelscope
+    download_proxy: str | None = None  # "" | http://... | https://... | socks5://... | socks5h://...
 
 
 class QuantizeReq(MigratedModel):
@@ -226,6 +228,7 @@ class SettingsReq(MigratedModel):
     auto_check_update: bool | None = None
     update_mirror: str | None = None
     model_download_source: str | None = None
+    model_download_proxy: str | None = None
     skipped_update_version: str | None = None
     mcp_lan_enabled: bool | None = None
     mcp_lan_port: int | None = None

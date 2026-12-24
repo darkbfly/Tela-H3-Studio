@@ -14,10 +14,15 @@ Designed for Tela Studio (Windows / Linux / macOS) using Python stdlib only:
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import math
 import os
 from pathlib import Path
 import queue
+import socket
+import ssl
+import struct
 import sys
 import threading
 import time
@@ -63,6 +68,211 @@ class _StalledTransferError(RuntimeError):
     """Raised internally when the stall watchdog aborts a zero-progress transfer."""
 
 
+_SUPPORTED_PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
+
+
+def _mask_proxy_url(proxy_url: str) -> str:
+    """Masks embedded password credentials before logging a proxy URL."""
+    val = str(proxy_url or "").strip()
+    if not val:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(val)
+        if parsed.password is None:
+            return val
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port_part = f":{parsed.port}" if parsed.port is not None else ""
+        user_part = urllib.parse.quote(parsed.username or "", safe="")
+        return f"{parsed.scheme}://{user_part}:***@{host}{port_part}"
+    except Exception:
+        return val
+
+
+def _resolve_effective_proxy(explicit_proxy: str | None) -> str:
+    """Returns normalized proxy URL from explicit arg or TELA_DL_PROXY env var."""
+    if explicit_proxy is not None:
+        return str(explicit_proxy).strip()
+    return str(os.environ.get("TELA_DL_PROXY", "") or "").strip()
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise OSError("SOCKS5 代理连接提前断开")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _open_socks5_socket(
+    proxy_url: str,
+    target_host: str,
+    target_port: int,
+    timeout: float,
+) -> socket.socket:
+    """Opens a TCP socket tunneled through a SOCKS5 / SOCKS5h proxy (RFC 1928 + RFC 1929)."""
+    parsed = urllib.parse.urlsplit(proxy_url)
+    scheme = (parsed.scheme or "").lower()
+    proxy_host = parsed.hostname
+    if not proxy_host:
+        raise ValueError("SOCKS5 代理缺少主机名")
+    proxy_port = parsed.port or 1080
+    remote_dns = scheme == "socks5h"
+    username = urllib.parse.unquote(parsed.username) if parsed.username is not None else None
+    password = urllib.parse.unquote(parsed.password) if parsed.password is not None else ""
+
+    sock = socket.create_connection((proxy_host, proxy_port), timeout=timeout)
+    try:
+        sock.settimeout(timeout)
+        # Greeting
+        if username is not None:
+            sock.sendall(b"\x05\x02\x00\x02")
+        else:
+            sock.sendall(b"\x05\x01\x00")
+        ver, method = _recv_exact(sock, 2)
+        if ver != 5:
+            raise OSError(f"无效的 SOCKS5 协议响应版本: {ver}")
+        if method == 0xFF:
+            raise OSError("SOCKS5 代理拒绝了所有认证方式")
+        if method == 0x02:
+            if username is None:
+                raise OSError("SOCKS5 代理要求用户名和密码认证")
+            u_bytes = username.encode("utf-8")
+            p_bytes = password.encode("utf-8")
+            if len(u_bytes) > 255 or len(p_bytes) > 255:
+                raise ValueError("SOCKS5 用户名或密码长度不能超过 255 字节")
+            sock.sendall(bytes([0x01, len(u_bytes)]) + u_bytes + bytes([len(p_bytes)]) + p_bytes)
+            auth_ver, auth_status = _recv_exact(sock, 2)
+            if auth_ver != 0x01 or auth_status != 0x00:
+                raise OSError("SOCKS5 代理用户名/密码认证失败")
+        elif method != 0x00:
+            raise OSError(f"不支持的 SOCKS5 认证方式: {method}")
+
+        # Build CONNECT target address
+        addr_payload: bytes
+        if remote_dns:
+            try:
+                ip = ipaddress.ip_address(target_host)
+                if ip.version == 4:
+                    addr_payload = b"\x01" + ip.packed
+                else:
+                    addr_payload = b"\x04" + ip.packed
+            except ValueError:
+                h_bytes = target_host.encode("idna")
+                if len(h_bytes) > 255:
+                    raise ValueError(f"目标域名过长: {target_host}")
+                addr_payload = bytes([0x03, len(h_bytes)]) + h_bytes
+        else:
+            try:
+                ip = ipaddress.ip_address(target_host)
+                addr_payload = (b"\x01" if ip.version == 4 else b"\x04") + ip.packed
+            except ValueError:
+                try:
+                    resolved = socket.getaddrinfo(target_host, target_port, type=socket.SOCK_STREAM)[0]
+                    ip = ipaddress.ip_address(resolved[4][0])
+                    addr_payload = (b"\x01" if ip.version == 4 else b"\x04") + ip.packed
+                except OSError:
+                    # Fallback to remote DNS if local resolution fails
+                    h_bytes = target_host.encode("idna")
+                    if len(h_bytes) > 255:
+                        raise ValueError(f"目标域名过长: {target_host}")
+                    addr_payload = bytes([0x03, len(h_bytes)]) + h_bytes
+
+        sock.sendall(b"\x05\x01\x00" + addr_payload + struct.pack("!H", int(target_port)))
+        rep_hdr = _recv_exact(sock, 4)
+        if rep_hdr[0] != 5:
+            raise OSError(f"无效的 SOCKS5 CONNECT 响应版本: {rep_hdr[0]}")
+        rep_code = rep_hdr[1]
+        if rep_code != 0:
+            raise OSError(f"SOCKS5 代理连接目标失败 (code={rep_code})")
+        atyp = rep_hdr[3]
+        if atyp == 0x01:
+            _recv_exact(sock, 4 + 2)
+        elif atyp == 0x03:
+            name_len = _recv_exact(sock, 1)[0]
+            _recv_exact(sock, name_len + 2)
+        elif atyp == 0x04:
+            _recv_exact(sock, 16 + 2)
+        else:
+            raise OSError(f"未知的 SOCKS5 响应地址类型: {atyp}")
+        return sock
+    except Exception:
+        try:
+            sock.close()
+        except OSError:
+            pass
+        raise
+
+
+def _make_socks5_http_connection_cls(proxy_url: str):
+    class _Socks5HTTPConnection(http.client.HTTPConnection):
+        def connect(self) -> None:
+            t = self.timeout if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT else 45.0
+            self.sock = _open_socks5_socket(proxy_url, self.host, self.port, float(t))
+
+    return _Socks5HTTPConnection
+
+
+def _make_socks5_https_connection_cls(proxy_url: str, ssl_context: ssl.SSLContext | None = None):
+    ctx = ssl_context or ssl.create_default_context()
+
+    class _Socks5HTTPSConnection(http.client.HTTPSConnection):
+        def connect(self) -> None:
+            t = self.timeout if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT else 45.0
+            raw_sock = _open_socks5_socket(proxy_url, self.host, self.port, float(t))
+            try:
+                self.sock = ctx.wrap_socket(raw_sock, server_hostname=self.host)
+            except Exception:
+                try:
+                    raw_sock.close()
+                except OSError:
+                    pass
+                raise
+
+    return _Socks5HTTPSConnection
+
+
+class _Socks5HTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, proxy_url: str):
+        super().__init__()
+        self._conn_cls = _make_socks5_http_connection_cls(proxy_url)
+
+    def http_open(self, req: urllib.request.Request):
+        return self.do_open(self._conn_cls, req)
+
+
+class _Socks5HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, proxy_url: str):
+        super().__init__()
+        self._conn_cls = _make_socks5_https_connection_cls(proxy_url)
+
+    def https_open(self, req: urllib.request.Request):
+        return self.do_open(self._conn_cls, req)
+
+
+def _build_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
+    """Builds a urllib opener honoring explicit HTTP/HTTPS/SOCKS5/SOCKS5h proxy URLs."""
+    clean = str(proxy_url or "").strip()
+    if clean:
+        scheme = (urllib.parse.urlsplit(clean).scheme or "").lower()
+        if scheme in ("socks5", "socks5h"):
+            return urllib.request.build_opener(
+                _SafeRedirect,
+                _Socks5HTTPHandler(clean),
+                _Socks5HTTPSHandler(clean),
+            )
+        if scheme in ("http", "https"):
+            return urllib.request.build_opener(
+                _SafeRedirect,
+                urllib.request.ProxyHandler({"http": clean, "https": clean}),
+            )
+        raise ValueError(f"不支持的代理协议: {scheme}")
+    return urllib.request.build_opener(_SafeRedirect)
+
+
 def _safe_int_env(name: str, default: int, minimum: int = 0) -> int:
     raw = str(os.environ.get(name, "") or "").strip()
     if not raw:
@@ -106,7 +316,7 @@ def _build_resolve_url(endpoint: str, repo_id: str, filename: str, revision: str
     return f"{base}/{repo_id}/resolve/{quoted_rev}/{quoted_file}"
 
 
-def _probe_remote(url: str, token: str = "", timeout: float = 45.0) -> tuple[int, str]:
+def _probe_remote(url: str, token: str = "", timeout: float = 45.0, proxy: str = "") -> tuple[int, str]:
     """Probes total object byte length and ETag with a 1-byte Range request."""
     hdrs = {
         "User-Agent": USER_AGENT,
@@ -115,7 +325,7 @@ def _probe_remote(url: str, token: str = "", timeout: float = 45.0) -> tuple[int
     }
     if token:
         hdrs["Authorization"] = f"Bearer {token}"
-    opener = urllib.request.build_opener(_SafeRedirect)
+    opener = _build_opener(proxy)
     req = urllib.request.Request(url, headers=hdrs)
     with opener.open(req, timeout=timeout) as resp:
         status = getattr(resp, "status", None) or resp.getcode()
@@ -201,6 +411,7 @@ def _fetch_range_once(
     token: str,
     stall_s: float,
     socket_timeout: float,
+    proxy: str = "",
     log: Callable[[str], None],
 ) -> tuple[int, float]:
     """Runs one parallel Range download pass. Raises `_StalledTransferError` or `RuntimeError` on failure."""
@@ -250,7 +461,7 @@ def _fetch_range_once(
                         }
                         if token:
                             hdrs["Authorization"] = f"Bearer {token}"
-                        opener = urllib.request.build_opener(_SafeRedirect)
+                        opener = _build_opener(proxy)
                         req = urllib.request.Request(url, headers=hdrs)
                         resp_obj = opener.open(req, timeout=socket_timeout)
                         with resp_lock:
@@ -386,6 +597,23 @@ def _cleanup_fastdl_sidecars(part_path: Path, bitmap_path: Path) -> None:
             pass
 
 
+def _apply_proxy_to_env(proxy_url: str, log: Callable[[str], None]) -> None:
+    clean = str(proxy_url or "").strip()
+    if not clean:
+        return
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        os.environ[key] = clean
+    scheme = (urllib.parse.urlsplit(clean).scheme or "").lower()
+    if scheme in ("socks5", "socks5h"):
+        try:
+            __import__("socks")
+        except ImportError:
+            log(
+                "  [FastDL] 提示：当前使用 SOCKS5 代理且未安装 PySocks，"
+                "回退至单线程 SDK 时若失败，可执行 pip install pysocks socksio。"
+            )
+
+
 def _fallback_hf_hub_download(
     repo_id: str,
     filename: str,
@@ -393,11 +621,13 @@ def _fallback_hf_hub_download(
     *,
     endpoint: str,
     token: str,
+    proxy: str = "",
     reason: str,
     log: Callable[[str], None],
 ) -> str:
     os.environ["HF_HUB_DISABLE_XET"] = "1"
     os.environ["HF_ENDPOINT"] = endpoint
+    _apply_proxy_to_env(proxy, log)
     log(f"  [FastDL] {reason}，同源回退至单线程 hf_hub_download ({endpoint}) ...")
     from huggingface_hub import hf_hub_download
 
@@ -415,9 +645,11 @@ def _fallback_modelscope_download(
     filename: str,
     local_dir: str,
     *,
+    proxy: str = "",
     reason: str,
     log: Callable[[str], None],
 ) -> str:
+    _apply_proxy_to_env(proxy, log)
     log(f"  [FastDL] {reason}，同源回退至单线程 ModelScope SDK ...")
     from modelscope.hub.file_download import model_file_download
 
@@ -444,11 +676,15 @@ def download_model_file(
     stall_s: float | None = None,
     max_restarts: int | None = None,
     socket_timeout: float = 45.0,
+    proxy: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> str:
     """Downloads a single model file (HF or ModelScope) using parallel Range chunks with same-source SDK fallback."""
     prov = "modelscope" if str(provider or "").strip().lower() == "modelscope" else "hf"
     logger = log or (lambda msg: print(msg, flush=True))
+    eff_proxy = _resolve_effective_proxy(proxy)
+    if eff_proxy:
+        logger(f"  [FastDL] 使用代理：{_mask_proxy_url(eff_proxy)}")
 
     if prov == "modelscope":
         ep = (
@@ -473,6 +709,7 @@ def download_model_file(
                 repo_id,
                 filename,
                 str(local_root),
+                proxy=eff_proxy,
                 reason=reason,
                 log=logger,
             )
@@ -482,6 +719,7 @@ def download_model_file(
             str(local_root),
             endpoint=ep,
             token=tok,
+            proxy=eff_proxy,
             reason=reason,
             log=logger,
         )
@@ -505,7 +743,7 @@ def download_model_file(
 
     url = _build_resolve_url(ep, repo_id, filename, revision=rev)
     try:
-        total, etag = _probe_remote(url, token=tok, timeout=socket_timeout)
+        total, etag = _probe_remote(url, token=tok, timeout=socket_timeout, proxy=eff_proxy)
     except Exception as exc:
         return _run_fallback(f"多线程 Range 探测失败（{exc}）")
 
@@ -539,6 +777,7 @@ def download_model_file(
                 token=tok,
                 stall_s=stall_sec,
                 socket_timeout=socket_timeout,
+                proxy=eff_proxy,
                 log=logger,
             )
             if first_already is None:
@@ -582,6 +821,7 @@ def download_hf_file(
     stall_s: float | None = None,
     max_restarts: int | None = None,
     socket_timeout: float = 45.0,
+    proxy: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> str:
     """Downloads a single HF file using parallel Range chunks, falling back to same-endpoint `hf_hub_download`."""
@@ -599,6 +839,7 @@ def download_hf_file(
         stall_s=stall_s,
         max_restarts=max_restarts,
         socket_timeout=socket_timeout,
+        proxy=proxy,
         log=log,
     )
 
@@ -617,6 +858,7 @@ def download_modelscope_file(
     stall_s: float | None = None,
     max_restarts: int | None = None,
     socket_timeout: float = 45.0,
+    proxy: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> str:
     """Downloads a single ModelScope file using parallel Range chunks, falling back to ModelScope SDK."""
@@ -634,6 +876,7 @@ def download_modelscope_file(
         stall_s=stall_s,
         max_restarts=max_restarts,
         socket_timeout=socket_timeout,
+        proxy=proxy,
         log=log,
     )
 
@@ -641,18 +884,22 @@ def download_modelscope_file(
 def main(argv: list[str] | None = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     provider = os.environ.get("TELA_DL_PROVIDER", "hf").strip().lower() or "hf"
+    proxy: str | None = None
     args: list[str] = []
     i = 0
     while i < len(raw_args):
         if raw_args[i] == "--provider" and i + 1 < len(raw_args):
             provider = raw_args[i + 1].strip().lower()
             i += 2
+        elif raw_args[i] == "--proxy" and i + 1 < len(raw_args):
+            proxy = raw_args[i + 1].strip()
+            i += 2
         else:
             args.append(raw_args[i])
             i += 1
     if len(args) < 3:
         print(
-            "Usage: python -u fast_hf_downloader.py [--provider hf|modelscope] <repo_id> <filename> <local_dir>",
+            "Usage: python -u fast_hf_downloader.py [--provider hf|modelscope] [--proxy URL] <repo_id> <filename> <local_dir>",
             file=sys.stderr,
         )
         return 2
@@ -660,7 +907,7 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["HF_HUB_DISABLE_XET"] = "1"
     repo_id, filename, local_dir = args[0], args[1], args[2]
     try:
-        out = download_model_file(provider, repo_id, filename, local_dir)
+        out = download_model_file(provider, repo_id, filename, local_dir, proxy=proxy)
         marker = "MS_DOWNLOADED_PATH=" if provider == "modelscope" else "HF_DOWNLOADED_PATH="
         print(marker + str(out), flush=True)
         return 0

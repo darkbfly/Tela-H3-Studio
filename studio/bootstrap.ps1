@@ -43,7 +43,13 @@ function Find-SystemPython {
     if ($pyLauncher) {
         try {
             $pyResolved = (& $pyLauncher.Source -3 -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
-            if ($pyResolved) { $pyResolved = $pyResolved.Trim() }
+            if ($pyResolved) {
+                $pyResolved = $pyResolved.Trim()
+                if ((Split-Path -Leaf $pyResolved) -match '^python\d+(\.\d+)?t\.exe$') {
+                    $normalPy = Join-Path (Split-Path -Parent $pyResolved) "python.exe"
+                    if (Test-WorkingPython $normalPy) { return $normalPy }
+                }
+            }
             if (Test-WorkingPython $pyResolved) { return $pyResolved }
         } catch {}
     }

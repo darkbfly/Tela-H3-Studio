@@ -35,15 +35,19 @@ from studio.core.config_store import (
     MODEL_DOWNLOAD_SOURCES,
     MODEL_DOWNLOAD_SOURCE_LABELS,
     _fallback_model_roots,
+    _mask_proxy_url,
     _norm_model_dir_key,
     _normalize_gpu_limit,
+    _normalize_model_download_proxy,
     _normalize_model_download_source,
     _normalize_preview_mode,
     _normalize_text_quant,
     _normalize_video_codec,
     _normalize_video_preset,
+    _proxy_env_vars,
     _resolve_comfy_models_dir,
     _tela_runtime_env,
+    _validate_model_download_proxy,
     load_config,
     save_config,
 )
@@ -744,9 +748,12 @@ def _worker_download_models(
     models_dir: Path,
     gpu_cc: int = 0,
     download_source: str = "auto",
+    download_proxy: str = "",
 ) -> dict[str, Any]:
     route = _normalize_model_download_source(download_source)
     route_label = MODEL_DOWNLOAD_SOURCE_LABELS[route]
+    proxy_url = _normalize_model_download_proxy(download_proxy)
+    proxy_env = _proxy_env_vars(proxy_url)
     catalog = app_attr("MODEL_CATALOG", MODEL_CATALOG)
     catalog_by_id = {m["id"]: m for m in catalog}
     targets = [catalog_by_id[mid] for mid in dict.fromkeys(model_ids) if mid in catalog_by_id]
@@ -777,6 +784,8 @@ def _worker_download_models(
     if not targets:
         raise RuntimeError("未选择有效的模型项")
     tasks.log(f"▶ 当前模型下载路由：{route_label}")
+    if proxy_url:
+        tasks.log(f"▶ 当前模型下载代理：{_mask_proxy_url(proxy_url)}")
     ensure_sdks_fn(route)
 
     total = len(targets)
@@ -821,16 +830,20 @@ def _worker_download_models(
                 tasks.set_download_item(item["id"], source="ModelScope")
                 stage_dir = tmp_dl / "modelscope" / item["id"]
                 stage_dir.mkdir(parents=True, exist_ok=True)
-                rc = tasks.run_cmd([
-                    sys.executable,
-                    "-u",
-                    str(fast_dl_script),
-                    "--provider",
-                    "modelscope",
-                    item["ms_repo"],
-                    item["ms_path"],
-                    str(stage_dir),
-                ])
+                ms_env = dict(proxy_env) if proxy_env else None
+                rc = tasks.run_cmd(
+                    [
+                        sys.executable,
+                        "-u",
+                        str(fast_dl_script),
+                        "--provider",
+                        "modelscope",
+                        item["ms_repo"],
+                        item["ms_path"],
+                        str(stage_dir),
+                    ],
+                    env=ms_env,
+                )
                 cand_in_stage = stage_dir / item["ms_path"]
                 if tasks.cancel_flag:
                     raise RuntimeError("下载任务已取消")
@@ -859,9 +872,12 @@ def _worker_download_models(
                         break
                     tasks.log(f"  → 连接 {ep_label} ({ep_url})：{item['hf_repo']} ...")
                     tasks.set_download_item(item["id"], source=ep_label)
+                    hf_env = {"HF_HUB_DISABLE_XET": "1", "HF_ENDPOINT": ep_url}
+                    if proxy_env:
+                        hf_env.update(proxy_env)
                     rc = tasks.run_cmd(
                         [sys.executable, "-u", str(fast_dl_script), item["hf_repo"], item["hf_path"], str(tmp_dl)],
-                        env={"HF_HUB_DISABLE_XET": "1", "HF_ENDPOINT": ep_url},
+                        env=hf_env,
                     )
                     staged_file = tmp_dl / item["hf_path"]
                     if rc == 0 and not tasks.cancel_flag:
@@ -899,7 +915,7 @@ def _worker_download_models(
         tasks.log(f"  ✓ 下载并校验就位：{final_dst}")
         completed.append(item["filename"])
 
-    return {"ok": True, "completed": completed, "download_source": route}
+    return {"ok": True, "completed": completed, "download_source": route, "download_proxy": proxy_url}
 
 
 # ==============================================================================
@@ -1542,6 +1558,8 @@ def _commit_config_and_env_models(
             caps_cache = app_attr("_CLI_CAPS_CACHE", None)
             if isinstance(caps_cache, dict):
                 caps_cache.clear()
+                caps_cache["sig"] = None
+                caps_cache["caps"] = None
             doc_cache = app_attr("_DOCTOR_CACHE", None)
             if isinstance(doc_cache, dict):
                 doc_cache.clear()
@@ -1882,6 +1900,11 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         if raw_dl_source not in MODEL_DOWNLOAD_SOURCES:
             raise HTTPException(status_code=400, detail="不支持的模型下载源路由")
         cfg["model_download_source"] = raw_dl_source
+    if req.model_download_proxy is not None:
+        try:
+            cfg["model_download_proxy"] = _validate_model_download_proxy(req.model_download_proxy)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if req.skipped_update_version is not None:
         cfg["skipped_update_version"] = req.skipped_update_version.strip().lstrip("vV")[:32]
     if req.expert_override_default is not None:
@@ -2085,6 +2108,7 @@ def start_download_models_service(req: DownloadReq) -> dict[str, Any]:
     cfg = app_attr("load_config", load_config)()
     if not cfg.get("models_dir"):
         raise HTTPException(status_code=400, detail="请先完成模型存放目录设置")
+    cfg_dirty = False
     if req.download_source is not None:
         raw_src = str(req.download_source or "").strip().lower()
         if raw_src not in MODEL_DOWNLOAD_SOURCES:
@@ -2092,22 +2116,36 @@ def start_download_models_service(req: DownloadReq) -> dict[str, Any]:
         dl_source = raw_src
         if cfg.get("model_download_source") != dl_source:
             cfg["model_download_source"] = dl_source
-            app_attr("save_config", save_config)(cfg)
+            cfg_dirty = True
     else:
         dl_source = _normalize_model_download_source(cfg.get("model_download_source"))
+    if req.download_proxy is not None:
+        try:
+            dl_proxy = _validate_model_download_proxy(req.download_proxy)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if cfg.get("model_download_proxy", "") != dl_proxy:
+            cfg["model_download_proxy"] = dl_proxy
+            cfg_dirty = True
+    else:
+        dl_proxy = _normalize_model_download_proxy(cfg.get("model_download_proxy"))
+    if cfg_dirty:
+        app_attr("save_config", save_config)(cfg)
     mdir = Path(cfg["models_dir"])
     doc = app_attr("run_tela_doctor", run_tela_doctor)(str(mdir))
     tasks = app_attr("TASKS", None)
+    task_args: tuple[Any, ...] = (
+        (req.model_ids, mdir, doc.get("gpu_cc", 0), dl_source, dl_proxy)
+        if dl_proxy
+        else (req.model_ids, mdir, doc.get("gpu_cc", 0), dl_source)
+    )
     tasks.start_task(
         "download",
         f"环境自检 + 模型下载 · {MODEL_DOWNLOAD_SOURCE_LABELS[dl_source]} ({len(req.model_ids)} 项模型)",
         app_attr("_worker_download_models", _worker_download_models),
-        req.model_ids,
-        mdir,
-        doc.get("gpu_cc", 0),
-        dl_source,
+        *task_args,
     )
-    return {"ok": True, "download_source": dl_source}
+    return {"ok": True, "download_source": dl_source, "download_proxy": dl_proxy}
 
 
 def start_download_bundle_service(req: DownloadBundleReq) -> dict[str, Any]:
@@ -2123,6 +2161,13 @@ def start_download_bundle_service(req: DownloadBundleReq) -> dict[str, Any]:
         dl_source = raw_src
     else:
         dl_source = _normalize_model_download_source(cfg.get("model_download_source"))
+    if req.download_proxy is not None:
+        try:
+            dl_proxy = _validate_model_download_proxy(req.download_proxy)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        dl_proxy = _normalize_model_download_proxy(cfg.get("model_download_proxy"))
     models_dir = Path(raw)
     try:
         for sub in ("diffusion_models", "text_encoders", "vae", "loras"):
@@ -2133,6 +2178,7 @@ def start_download_bundle_service(req: DownloadBundleReq) -> dict[str, Any]:
     cfg["onboarding_done"] = True
     cfg["models_dir"] = str(models_dir)
     cfg["model_download_source"] = dl_source
+    cfg["model_download_proxy"] = dl_proxy
     _commit_config_and_env_models(orig_cfg, cfg, models_dir_to_persist=str(models_dir))
 
     doc = app_attr("run_tela_doctor", run_tela_doctor)(str(models_dir))
@@ -2152,14 +2198,16 @@ def start_download_bundle_service(req: DownloadBundleReq) -> dict[str, Any]:
     missing_ids = [mid for mid in target_ids if not installed_map.get(mid, False)]
 
     tasks = app_attr("TASKS", None)
+    task_args: tuple[Any, ...] = (
+        (missing_ids, models_dir, gpu_cc, dl_source, dl_proxy)
+        if dl_proxy
+        else (missing_ids, models_dir, gpu_cc, dl_source)
+    )
     tasks.start_task(
         "download",
         f"一键配齐 ({prec.upper()} · {MODEL_DOWNLOAD_SOURCE_LABELS[dl_source]} · {len(missing_ids)} 项待下载)",
         app_attr("_worker_download_models", _worker_download_models),
-        missing_ids,
-        models_dir,
-        gpu_cc,
-        dl_source,
+        *task_args,
     )
     return {
         "ok": True,
@@ -2168,6 +2216,7 @@ def start_download_bundle_service(req: DownloadBundleReq) -> dict[str, Any]:
         "queued_models": len(missing_ids),
         "model_ids": missing_ids,
         "download_source": dl_source,
+        "download_proxy": dl_proxy,
     }
 
 

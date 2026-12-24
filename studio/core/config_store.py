@@ -11,6 +11,7 @@ from pathlib import Path
 import threading
 import time
 from typing import Any
+import urllib.parse
 import uuid
 
 from studio.core.context import DEFAULT_CONTEXT, _read_text_utf8_or_gbk, app_attr
@@ -416,6 +417,79 @@ MODEL_DOWNLOAD_SOURCE_LABELS: dict[str, str] = {
 }
 
 
+MODEL_DOWNLOAD_PROXY_SCHEMES: tuple[str, ...] = ("http", "https", "socks5", "socks5h")
+
+
+def _validate_model_download_proxy(raw: Any) -> str:
+    """Validates and normalizes an optional HTTP/HTTPS/SOCKS5/SOCKS5h proxy URL.
+
+    Returns empty string when blank. Raises ValueError on unsupported scheme or malformed URL.
+    """
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    if any(ch.isspace() or ord(ch) < 32 for ch in val):
+        raise ValueError("代理地址不能包含空格或控制字符")
+    parsed = urllib.parse.urlsplit(val)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in MODEL_DOWNLOAD_PROXY_SCHEMES:
+        raise ValueError("代理协议仅支持 http://、https://、socks5:// 或 socks5h://")
+    if not parsed.hostname:
+        raise ValueError("代理地址缺少主机名或 IP（示例：socks5://127.0.0.1:1080）")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("代理端口无效，请输入 1-65535 之间的数字") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("代理端口必须在 1-65535 之间")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise ValueError("代理地址格式错误，请勿包含路径或查询参数")
+    netloc = parsed.netloc
+    return f"{scheme}://{netloc}"
+
+
+def _normalize_model_download_proxy(raw: Any) -> str:
+    try:
+        return _validate_model_download_proxy(raw)
+    except ValueError:
+        return ""
+
+
+def _mask_proxy_url(proxy_url: str) -> str:
+    """Masks embedded password credentials before writing proxy URLs into logs."""
+    val = str(proxy_url or "").strip()
+    if not val:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(val)
+        if parsed.password is None:
+            return val
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port_part = f":{parsed.port}" if parsed.port is not None else ""
+        user_part = urllib.parse.quote(parsed.username or "", safe="")
+        return f"{parsed.scheme}://{user_part}:***@{host}{port_part}"
+    except Exception:
+        return val
+
+
+def _proxy_env_vars(proxy_url: str) -> dict[str, str]:
+    """Builds subprocess proxy environment variables for FastDL and SDK fallbacks."""
+    clean = _normalize_model_download_proxy(proxy_url)
+    if not clean:
+        return {}
+    return {
+        "TELA_DL_PROXY": clean,
+        "HTTP_PROXY": clean,
+        "HTTPS_PROXY": clean,
+        "ALL_PROXY": clean,
+        "http_proxy": clean,
+        "https_proxy": clean,
+        "all_proxy": clean,
+    }
+
+
 def _normalize_model_download_source(raw: Any) -> str:
     val = str(raw or "auto").strip().lower()
     return val if val in MODEL_DOWNLOAD_SOURCES else "auto"
@@ -542,6 +616,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auto_check_update": True,
     "update_mirror": "",
     "model_download_source": "auto",  # auto | hf_mirror | huggingface | modelscope
+    "model_download_proxy": "",  # "" | http://... | https://... | socks5://... | socks5h://...
     "skipped_update_version": "",
     "mcp_lan_enabled": False,
     "mcp_lan_port": DEFAULT_MCP_PORT,
@@ -600,6 +675,9 @@ def load_config() -> dict[str, Any]:
     )
     cfg["model_download_source"] = app_attr("_normalize_model_download_source", _normalize_model_download_source)(
         cfg.get("model_download_source")
+    )
+    cfg["model_download_proxy"] = app_attr("_normalize_model_download_proxy", _normalize_model_download_proxy)(
+        cfg.get("model_download_proxy")
     )
     cfg["expert_override_default"] = bool(cfg.get("expert_override_default", False))
     cfg["queue_notify_desktop"] = bool(cfg.get("queue_notify_desktop", False))
@@ -845,6 +923,7 @@ def list_prompts_payload(kind: str = "") -> dict[str, list[dict[str, Any]]]:
 __all__ = [
     "BUILTIN_RECIPES",
     "DEFAULT_CONFIG",
+    "MODEL_DOWNLOAD_PROXY_SCHEMES",
     "MODEL_DOWNLOAD_SOURCES",
     "MODEL_DOWNLOAD_SOURCE_LABELS",
     "_CONFIG_IO_LOCK",
@@ -855,9 +934,11 @@ __all__ = [
     "_VALID_PROMPT_KINDS",
     "_atomic_write_json",
     "_fallback_model_roots",
+    "_mask_proxy_url",
     "_norm_model_dir_key",
     "_normalize_extra_models_dirs",
     "_normalize_gpu_limit",
+    "_normalize_model_download_proxy",
     "_normalize_model_download_source",
     "_normalize_preview_mode",
     "_normalize_ram_budget_mode",
@@ -867,10 +948,12 @@ __all__ = [
     "_normalize_vram_budget_mode",
     "_normalize_vram_policy",
     "_prompt_short_title",
+    "_proxy_env_vars",
     "_resolve_comfy_models_dir",
     "_safe_float",
     "_safe_int",
     "_tela_runtime_env",
+    "_validate_model_download_proxy",
     "delete_session_prompt",
     "list_prompts_payload",
     "load_config",

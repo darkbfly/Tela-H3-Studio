@@ -393,6 +393,229 @@ class FastHfDownloaderTests(unittest.TestCase):
             self.assertEqual(ms_calls[0]["file_path"], "vae/audio.safetensors")
             self.assertTrue(any("同源回退至单线程 ModelScope SDK" in m for m in logs2))
 
+    def test_mask_proxy_url_hides_password(self):
+        self.assertEqual(fastdl._mask_proxy_url("http://127.0.0.1:7890"), "http://127.0.0.1:7890")
+        self.assertEqual(
+            fastdl._mask_proxy_url("socks5://alice:s3cr3t@127.0.0.1:1080"),
+            "socks5://alice:***@127.0.0.1:1080",
+        )
+        self.assertEqual(
+            fastdl._mask_proxy_url("socks5h://bob:pw@proxy.local:1080"),
+            "socks5h://bob:***@proxy.local:1080",
+        )
+
+    def test_parallel_range_download_via_http_proxy(self):
+        payload = os.urandom(2 * 1024 * 1024 + 5432)
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        seen_paths: list[str] = []
+        proxy_lock = threading.Lock()
+
+        with _RangeFixtureServer(payload, etag="http-proxy-v1") as srv:
+            import http.client
+
+            class HttpProxyHandler(BaseHTTPRequestHandler):
+                def log_message(self, format, *args):
+                    return
+
+                def do_GET(self):
+                    with proxy_lock:
+                        seen_paths.append(self.path)
+                    from urllib.parse import urlsplit
+                    parsed = urlsplit(self.path)
+                    conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
+                    fwd_headers = {}
+                    for k in ("Range", "User-Agent", "Accept-Encoding", "Authorization"):
+                        if k in self.headers:
+                            fwd_headers[k] = self.headers[k]
+                    target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+                    conn.request("GET", target, headers=fwd_headers)
+                    resp = conn.getresponse()
+                    data = resp.read()
+                    self.send_response(resp.status)
+                    for hk, hv in resp.getheaders():
+                        if hk.lower() not in ("transfer-encoding", "connection"):
+                            self.send_header(hk, hv)
+                    self.end_headers()
+                    self.wfile.write(data)
+                    conn.close()
+
+            proxy_srv = ThreadingHTTPServer(("127.0.0.1", 0), HttpProxyHandler)
+            proxy_port = proxy_srv.server_address[1]
+            proxy_thread = threading.Thread(target=proxy_srv.serve_forever, daemon=True)
+            proxy_thread.start()
+            try:
+                logs: list[str] = []
+                with tempfile.TemporaryDirectory() as tmp:
+                    out = fastdl.download_hf_file(
+                        "org/repo",
+                        "model.safetensors",
+                        tmp,
+                        endpoint=srv.endpoint,
+                        proxy=f"http://127.0.0.1:{proxy_port}",
+                        conns=2,
+                        chunk_mb_override=1,
+                        min_range_bytes=512 * 1024,
+                        log=logs.append,
+                    )
+                    self.assertEqual(hashlib.sha256(Path(out).read_bytes()).hexdigest(), expected_sha)
+                    self.assertGreaterEqual(len(seen_paths), 4)
+                    self.assertTrue(all(p.startswith(srv.endpoint) for p in seen_paths))
+                    self.assertTrue(any(f"http://127.0.0.1:{proxy_port}" in m for m in logs))
+            finally:
+                proxy_srv.shutdown()
+                proxy_srv.server_close()
+                proxy_thread.join(2)
+
+    def _run_mock_socks5_server(self, *, auth: tuple[str, str] | None = None):
+        import socket
+        import struct
+
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(16)
+        port = srv_sock.getsockname()[1]
+        stop = threading.Event()
+        events: list[tuple[int, str, int]] = []
+        ev_lock = threading.Lock()
+
+        def relay(a: socket.socket, b: socket.socket):
+            try:
+                while True:
+                    data = a.recv(65536)
+                    if not data:
+                        break
+                    b.sendall(data)
+            except OSError:
+                pass
+            finally:
+                for s in (a, b):
+                    try:
+                        s.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+
+        def handle(client: socket.socket):
+            try:
+                ver, nmethods = fastdl._recv_exact(client, 2)
+                methods = fastdl._recv_exact(client, nmethods)
+                if auth is not None:
+                    if 0x02 not in methods:
+                        client.sendall(b"\x05\xff")
+                        client.close()
+                        return
+                    client.sendall(b"\x05\x02")
+                    aver, ulen = fastdl._recv_exact(client, 2)
+                    uname = fastdl._recv_exact(client, ulen).decode("utf-8")
+                    plen = fastdl._recv_exact(client, 1)[0]
+                    passwd = fastdl._recv_exact(client, plen).decode("utf-8")
+                    if (uname, passwd) != auth:
+                        client.sendall(b"\x01\x01")
+                        client.close()
+                        return
+                    client.sendall(b"\x01\x00")
+                else:
+                    client.sendall(b"\x05\x00")
+
+                hdr = fastdl._recv_exact(client, 4)
+                atyp = hdr[3]
+                if atyp == 0x01:
+                    host = socket.inet_ntop(socket.AF_INET, fastdl._recv_exact(client, 4))
+                elif atyp == 0x03:
+                    hlen = fastdl._recv_exact(client, 1)[0]
+                    host = fastdl._recv_exact(client, hlen).decode("utf-8")
+                elif atyp == 0x04:
+                    host = socket.inet_ntop(socket.AF_INET6, fastdl._recv_exact(client, 16))
+                else:
+                    client.close()
+                    return
+                dst_port = struct.unpack("!H", fastdl._recv_exact(client, 2))[0]
+                with ev_lock:
+                    events.append((atyp, host, dst_port))
+                upstream = socket.create_connection((host, dst_port), timeout=10)
+                client.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+                t1 = threading.Thread(target=relay, args=(client, upstream), daemon=True)
+                t2 = threading.Thread(target=relay, args=(upstream, client), daemon=True)
+                t1.start()
+                t2.start()
+            except Exception:
+                try:
+                    client.close()
+                except OSError:
+                    pass
+
+        def accept_loop():
+            srv_sock.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    cli, _ = srv_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                threading.Thread(target=handle, args=(cli,), daemon=True).start()
+
+        thread = threading.Thread(target=accept_loop, daemon=True)
+        thread.start()
+        return port, events, stop, srv_sock, thread
+
+    def test_parallel_range_download_via_socks5_no_auth_and_auth_and_socks5h(self):
+        payload = os.urandom(2 * 1024 * 1024 + 777)
+        expected_sha = hashlib.sha256(payload).hexdigest()
+
+        with _RangeFixtureServer(payload, etag="socks5-v1") as srv:
+            # 1. SOCKS5 without auth
+            port1, ev1, stop1, sock1, th1 = self._run_mock_socks5_server()
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    out = fastdl.download_hf_file(
+                        "org/repo",
+                        "m.safetensors",
+                        tmp,
+                        endpoint=srv.endpoint,
+                        proxy=f"socks5://127.0.0.1:{port1}",
+                        conns=2,
+                        chunk_mb_override=1,
+                        min_range_bytes=512 * 1024,
+                        log=lambda _: None,
+                    )
+                    self.assertEqual(hashlib.sha256(Path(out).read_bytes()).hexdigest(), expected_sha)
+                    self.assertGreaterEqual(len(ev1), 4)
+            finally:
+                stop1.set()
+                sock1.close()
+                th1.join(2)
+
+            # 2. SOCKS5h with username/password auth + remote DNS domain ATYP=0x03
+            port2, ev2, stop2, sock2, th2 = self._run_mock_socks5_server(auth=("alice", "secret"))
+            try:
+                logs: list[str] = []
+                with tempfile.TemporaryDirectory() as tmp:
+                    out2 = fastdl.download_hf_file(
+                        "org/repo",
+                        "m.safetensors",
+                        tmp,
+                        endpoint=f"http://localhost:{srv.port}",
+                        proxy=f"socks5h://alice:secret@127.0.0.1:{port2}",
+                        conns=2,
+                        chunk_mb_override=1,
+                        min_range_bytes=512 * 1024,
+                        log=logs.append,
+                    )
+                    self.assertEqual(hashlib.sha256(Path(out2).read_bytes()).hexdigest(), expected_sha)
+                    self.assertGreaterEqual(len(ev2), 4)
+                    self.assertTrue(all(atyp == 0x03 and host == "localhost" for atyp, host, _ in ev2))
+                    # Password must be masked in logs
+                    self.assertTrue(any("alice:***@127.0.0.1" in m for m in logs))
+                    self.assertFalse(any("secret" in m for m in logs))
+            finally:
+                stop2.set()
+                sock2.close()
+                th2.join(2)
+
 
 if __name__ == "__main__":
     unittest.main()

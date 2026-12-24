@@ -3201,6 +3201,11 @@
           <option value="huggingface">HuggingFace 官方直连（仅单源，失败需手动切源）</option>
           <option value="modelscope">ModelScope 魔搭直连（仅单源，失败需手动切源）</option>
         </select>
+        <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;">
+          <input type="text" id="mgrDownloadProxy" placeholder="下载代理（可选）：http://127.0.0.1:7890 或 socks5://127.0.0.1:1080（留空直连）" onchange="onModelDownloadProxyChange(this.value)" style="flex:1;min-width:220px;background:var(--surface);" />
+          <button type="button" class="btn btn-sm" onclick="onModelDownloadProxyChange(document.getElementById('mgrDownloadProxy').value)">保存代理</button>
+        </div>
+        <span class="sub">支持 http://、https://、socks5://、socks5h://（可带 user:pass@ 认证）；留空使用直连/系统代理</span>
       </div>
 
       <!-- 4 Playstyle Cards (2x2) -->
@@ -3374,6 +3379,13 @@
             <option value="huggingface">HuggingFace 官方直连（仅单源，失败需手动切源）</option>
             <option value="modelscope">ModelScope 魔搭直连（仅单源，失败需手动切源）</option>
           </select>
+          <div style="margin-top:8px;">
+            <div class="lbl">
+              <span>模型下载代理（HTTP / SOCKS5）</span>
+              <span class="sub">可选，留空直连或遵循系统代理</span>
+            </div>
+            <input type="text" id="cfgDownloadProxy" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080（支持 socks5h:// 与 user:pass@）" style="width:100%;" />
+          </div>
         </div>
         <div class="g2" style="align-items:start;">
           <div>

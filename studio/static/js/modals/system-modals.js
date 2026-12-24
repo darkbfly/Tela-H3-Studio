@@ -407,6 +407,7 @@ export function renderModelManager() {
   ).join('');
   renderExtraModelDirs();
   syncModelDownloadSourceSelects(store.appStatus?.config?.model_download_source || 'auto');
+  syncModelDownloadProxyInputs(store.appStatus?.config?.model_download_proxy || '');
 
   const download = store.modelDownloadTask || store.appStatus?.task;
   renderDownloadSummary(download);
@@ -720,19 +721,52 @@ export async function onModelDownloadSourceChange(rawVal) {
   }
 }
 
+export function syncModelDownloadProxyInputs(rawVal) {
+  const clean = String(rawVal || '').trim();
+  ['mgrDownloadProxy', 'cfgDownloadProxy'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = clean;
+  });
+}
+
+export async function onModelDownloadProxyChange(rawVal) {
+  const clean = String(rawVal || '').trim();
+  const prev = String(store.appStatus?.config?.model_download_proxy || '').trim();
+  try {
+    const res = await callApiJson('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({ model_download_proxy: clean })
+    });
+    const saved = res?.config?.model_download_proxy ?? clean;
+    if (store.appStatus?.config) store.appStatus.config.model_download_proxy = saved;
+    syncModelDownloadProxyInputs(saved);
+    toast(saved ? `已保存模型下载代理：${saved}` : '已清除模型下载代理（直连/系统代理）');
+  } catch (err) {
+    syncModelDownloadProxyInputs(prev);
+    toast(err.message);
+  }
+}
+
 export async function downloadSelectedBundle() {
   const path = document.getElementById('mgrDirInput').value.trim() || store.appStatus?.config?.models_dir || '';
   if (!path) return toast('请先填写或选择模型存放目录');
   const dlSource = normalizeModelDownloadSource(
     document.getElementById('mgrDownloadSource')?.value || store.appStatus?.config?.model_download_source || 'auto'
   );
+  const dlProxy = String(
+    document.getElementById('mgrDownloadProxy')?.value ?? store.appStatus?.config?.model_download_proxy ?? ''
+  ).trim();
   try {
     const res = await callApiJson('/api/download-bundle', {
       method: 'POST',
-      body: JSON.stringify({ path, precision: store.mgrPrec, playstyles: [...store.mgrPkgs], download_source: dlSource })
+      body: JSON.stringify({ path, precision: store.mgrPrec, playstyles: [...store.mgrPkgs], download_source: dlSource, download_proxy: dlProxy })
     });
-    if (store.appStatus?.config) store.appStatus.config.model_download_source = res.download_source || dlSource;
+    if (store.appStatus?.config) {
+      store.appStatus.config.model_download_source = res.download_source || dlSource;
+      store.appStatus.config.model_download_proxy = res.download_proxy ?? dlProxy;
+    }
     syncModelDownloadSourceSelects(res.download_source || dlSource);
+    syncModelDownloadProxyInputs(res.download_proxy ?? dlProxy);
     closeModal('modelsModal');
     callStartTaskWatch();
     toast(`已加入下载队列 (${res.queued_models} 项模型)`);
@@ -745,13 +779,20 @@ export async function downloadSingleModel(id) {
   const dlSource = normalizeModelDownloadSource(
     document.getElementById('mgrDownloadSource')?.value || store.appStatus?.config?.model_download_source || 'auto'
   );
+  const dlProxy = String(
+    document.getElementById('mgrDownloadProxy')?.value ?? store.appStatus?.config?.model_download_proxy ?? ''
+  ).trim();
   try {
     const res = await callApiJson('/api/download-models', {
       method: 'POST',
-      body: JSON.stringify({ model_ids: [id], download_source: dlSource })
+      body: JSON.stringify({ model_ids: [id], download_source: dlSource, download_proxy: dlProxy })
     });
-    if (store.appStatus?.config) store.appStatus.config.model_download_source = res.download_source || dlSource;
+    if (store.appStatus?.config) {
+      store.appStatus.config.model_download_source = res.download_source || dlSource;
+      store.appStatus.config.model_download_proxy = res.download_proxy ?? dlProxy;
+    }
     syncModelDownloadSourceSelects(res.download_source || dlSource);
+    syncModelDownloadProxyInputs(res.download_proxy ?? dlProxy);
     const modal = document.getElementById('modelsModal');
     if (modal.classList.contains('open')) {
       modal.querySelector('.modal-f').before(document.getElementById('taskBanner'));
@@ -1022,6 +1063,7 @@ export function captureSettingsSnapshot() {
     tela_bin_dir: String(g('cfgTelaBinDir')?.value || '').trim(),
     comfyui_fallback: g('cfgComfyFallback')?.checked !== false,
     download_source: normalizeModelDownloadSource(g('cfgDownloadSource')?.value || 'auto'),
+    download_proxy: String(g('cfgDownloadProxy')?.value || '').trim(),
     gpu_device: String(g('cfgGpuSel')?.value || '0'),
     vram_policy: String(g('cfgVramPolicy')?.value || 'auto'),
     vram_budget_mode: String(typeof store.cfgVramBudgetMode !== 'undefined' ? store.cfgVramBudgetMode : 'recommended'),
@@ -1069,6 +1111,7 @@ export function fillSettingsModal() {
   const cfEl = document.getElementById('cfgComfyFallback');
   if (cfEl) cfEl.checked = c.comfyui_fallback !== false;
   syncModelDownloadSourceSelects(c.model_download_source || 'auto');
+  syncModelDownloadProxyInputs(c.model_download_proxy || '');
   renderExtraModelDirs();
   const ffSt = document.getElementById('cfgFfmpegStatus');
   if (ffSt) {
@@ -1314,7 +1357,8 @@ export async function saveSettings(opts = {}) {
       llm_auto_analyze: document.getElementById('cfgLlmAuto').checked, llm_auto_unload: !!document.getElementById('cfgLlmAutoUnload')?.checked,
       auto_check_update: document.getElementById('cfgAutoCheckUpdate')?.checked !== false,
       update_mirror: (document.getElementById('cfgUpdateMirror')?.value || '').trim(),
-      model_download_source: normalizeModelDownloadSource(document.getElementById('cfgDownloadSource')?.value || 'auto')
+      model_download_source: normalizeModelDownloadSource(document.getElementById('cfgDownloadSource')?.value || 'auto'),
+      model_download_proxy: String(document.getElementById('cfgDownloadProxy')?.value || '').trim()
     };
     if (Number.isInteger(mcpPortRaw) && mcpPortRaw >= 1024 && mcpPortRaw <= 65535) {
       payload.mcp_lan_port = mcpPortRaw;
@@ -1745,6 +1789,8 @@ registerActions({
   normalizeModelDownloadSource,
   syncModelDownloadSourceSelects,
   onModelDownloadSourceChange,
+  syncModelDownloadProxyInputs,
+  onModelDownloadProxyChange,
   downloadSelectedBundle,
   downloadSelectedBundles,
   downloadSingleModel,

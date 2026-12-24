@@ -1277,9 +1277,26 @@ export async function applyFixPatch(patch) {
   }
   if (mode === 'beginner' && state[task]?.activePreset?.params) {
     const ap = state[task].activePreset;
-    ['checkpoint', 'dit_quant', 'attn_quant', 'vae_dec_quant', 'lora', 'lora2', 'mp', 'megapixels', 'latent_upscaler', 'upscaler', 'steps', 'sampler', 'knots', 'shift', 'cfg', 'spark_mode', 'spark_reblock_reuse', 'ref_cache', 'step_cache'].forEach(k => {
-      if (patch[k] != null) ap.params[k] = patch[k];
+    const nextParams = { ...ap.params };
+    [
+      'checkpoint', 'dit_quant', 'attn_quant', 'vae_dec_quant',
+      'lora', 'lora_strength', 'lora2', 'lora2_strength', 'lora_mode', 'dwd_adapter',
+      'mp', 'megapixels',
+      'latent_upscaler', 'latent_upscaler_mode', 'latent_upscaler_scale', 'latent_upscaler_denoise',
+      'upscaler', 'upscaler_scale', 'upscaler_detail', 'upscaler_color_fix', 'upscaler_tile',
+      'refiner_residency', 'metadata_mode',
+      'steps', 'sampler', 'knots', 'shift', 'cfg',
+      'spark_mode', 'spark_reblock_reuse', 'ref_cache', 'step_cache',
+      'spectral', 'window_mode', 'denoise', 'audio_mode',
+      'swap_engine', 'video_submode', 'pins', 'keyframe_until',
+    ].forEach(k => {
+      if (patch[k] !== undefined) nextParams[k] = patch[k];
     });
+    ['spark_tau', 'spark_warmup', 'spark_min_rows'].forEach(k => {
+      if (k in patch) nextParams[k] = patch[k];
+    });
+    if (Array.isArray(patch.extra_loras)) nextParams.extra_loras = patch.extra_loras.map(x => ({ ...x }));
+    ap.params = nextParams;
     if (state[task].begPlugins) {
       if (patch.latent_upscaler != null) state[task].begPlugins.latent = patch.latent_upscaler !== 'off';
       if (patch.upscaler != null) state[task].begPlugins.pixel = patch.upscaler !== 'off';
@@ -1487,11 +1504,54 @@ export function confirmPreflightRun() {
   submitGeneration(true, token.queueMode, token);
 }
 
+const _GEN_BTN_IDS = ['bCta', 'pCta', 'bQueueAdd', 'pQueueAdd'];
+let _genBtnSnapshot = null;
+
+function _setGenerateButtonsBusy(busy, queueMode = false, label = '') {
+  if (busy) {
+    if (!_genBtnSnapshot) {
+      _genBtnSnapshot = {};
+      _GEN_BTN_IDS.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) _genBtnSnapshot[id] = { text: el.textContent, disabled: el.disabled };
+      });
+    }
+    const targetIds = queueMode ? ['bQueueAdd', 'pQueueAdd'] : ['bCta', 'pCta'];
+    _GEN_BTN_IDS.forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.disabled = true;
+      el.setAttribute('aria-busy', 'true');
+      const isTarget = targetIds.includes(id);
+      el.classList.toggle('is-submitting', isTarget);
+      if (isTarget && label) el.textContent = label;
+    });
+    return;
+  }
+  const snap = _genBtnSnapshot;
+  _genBtnSnapshot = null;
+  _GEN_BTN_IDS.forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.remove('is-submitting');
+    el.removeAttribute('aria-busy');
+    if (snap && snap[id]) {
+      el.textContent = snap[id].text;
+      el.disabled = snap[id].disabled;
+    }
+  });
+  if (typeof renderModelReadiness === 'function') renderModelReadiness();
+}
+
 export async function submitGeneration(skipWarningConfirm = false, queueMode = false, confirmedToken = null) {
-  if (_submittingGen) return;
+  if (_submittingGen) {
+    toast('正在提交任务，请稍候…');
+    return;
+  }
   if (!modelReadiness?.ready) return toast(modelReadiness?.reasons?.[0] || '正在检查当前模式的模型');
+  const effQueueMode = !!(confirmedToken ? confirmedToken.queueMode : queueMode);
   _submittingGen = true;
-  pendingQueueMode = !!(confirmedToken ? confirmedToken.queueMode : queueMode);
+  pendingQueueMode = effQueueMode;
   try {
     const frozen = confirmedToken || _pqFreezeSubmission(queueMode);
     if (frozen.validationErr) {
@@ -1501,6 +1561,8 @@ export async function submitGeneration(skipWarningConfirm = false, queueMode = f
     if (task !== frozen.task || mode !== frozen.mode || _pqWorkspaceEpoch !== frozen.epoch) {
       return toast('工作区或参数已变更，已取消旧的提交');
     }
+
+    _setGenerateButtonsBusy(true, effQueueMode, '正在预检参数…');
 
     // Mandatory fresh pre-flight parameter & real-time VRAM check before every launch
     const pre = await callApiJson('/api/preview-cmd', {
@@ -1518,6 +1580,8 @@ export async function submitGeneration(skipWarningConfirm = false, queueMode = f
       return;
     }
 
+    _setGenerateButtonsBusy(true, effQueueMode, effQueueMode ? '正在加入队列…' : '正在提交生成…');
+
     const wasBusy = !!(queueSnap?.active || appStatus?.task?.running || (!queueSnap?.paused && (queueSnap?.pending_count || 0) > 0));
     const res = await callApiJson(frozen.entry.endpoint, { method: 'POST', body: frozen.submitBodyStr });
     if (res?.queue) applyQueueSnapshot(res.queue);
@@ -1530,11 +1594,14 @@ export async function submitGeneration(skipWarningConfirm = false, queueMode = f
     const added = Number(res?.queued || 1);
     if (added > 1 || frozen.queueMode || wasBusy) {
       toast(`已加入批量队列（新增 ${added} 项，队列共 ${res?.queue?.total_queued || added} 项）`);
+    } else {
+      toast('已开始生成，任务已进入执行中');
     }
   } catch (err) {
     toast(err.message);
   } finally {
     _submittingGen = false;
+    _setGenerateButtonsBusy(false);
   }
 }
 

@@ -371,16 +371,148 @@ export function initLayoutStickyObserver() {
   }
 }
 
+const HW_DOCK_POS_STORAGE_KEY = 'tela.ui.hwDockPos.v1';
+let _hwDockSuppressToggleClick = false;
+
+function _syncHwDockArrow() {
+  const dock = document.getElementById('hwDock');
+  const arrow = document.getElementById('hwDockArrow');
+  if (!dock || !arrow) return;
+  const collapsed = dock.classList?.contains('collapsed');
+  const onLeft = dock.classList?.contains('dock-left');
+  if (onLeft) {
+    arrow.textContent = collapsed ? '›' : '‹';
+  } else {
+    arrow.textContent = collapsed ? '‹' : '›';
+  }
+}
+
+function _clampHwDockTop(rawTop, dock) {
+  const vh = Number(typeof window !== 'undefined' ? window.innerHeight : 900) || 900;
+  const minTop = 8;
+  const rectH = dock && typeof dock.getBoundingClientRect === 'function' ? dock.getBoundingClientRect().height : 0;
+  const maxTop = Math.max(minTop, vh - Math.max(rectH, 76) - 8);
+  const num = Number(rawTop);
+  if (!Number.isFinite(num)) return null;
+  return Math.round(Math.min(maxTop, Math.max(minTop, num)));
+}
+
+function _readHwDockPos() {
+  try {
+    const raw = localStorage.getItem(HW_DOCK_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object') return null;
+    return {
+      side: obj.side === 'left' ? 'left' : 'right',
+      top: Number.isFinite(Number(obj.top)) ? Number(obj.top) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function _saveHwDockPos(side, top) {
+  try {
+    localStorage.setItem(HW_DOCK_POS_STORAGE_KEY, JSON.stringify({
+      side: side === 'left' ? 'left' : 'right',
+      top: Math.round(Number(top)),
+    }));
+  } catch {}
+}
+
+function _applyHwDockPos(pos) {
+  const dock = document.getElementById('hwDock');
+  if (!dock || !pos) return;
+  const side = pos.side === 'left' ? 'left' : 'right';
+  dock.classList?.toggle('dock-left', side === 'left');
+  dock.style.left = '';
+  dock.style.right = '';
+  if (pos.top !== null) {
+    const clamped = _clampHwDockTop(pos.top, dock);
+    if (clamped !== null) dock.style.top = `${clamped}px`;
+  }
+  _syncHwDockArrow();
+}
+
+function _bindHwDockDrag() {
+  const dock = document.getElementById('hwDock');
+  if (!dock || dock._hwDragBound) return;
+  dock._hwDragBound = true;
+
+  const toggle = document.getElementById('hwDockToggle');
+  const hd = dock.querySelector?.('.hw-dock-hd');
+
+  const attachHandle = (handle, isToggleBtn) => {
+    if (!handle || typeof handle.addEventListener !== 'function') return;
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (!isToggleBtn && e.target && e.target.closest?.('button')) return;
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startRect = dock.getBoundingClientRect();
+      let dragging = false;
+      const pointerId = e.pointerId;
+
+      const onMove = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!dragging && Math.hypot(dx, dy) < 5) return;
+        if (!dragging) {
+          dragging = true;
+          dock.classList.add('is-dragging');
+          try { handle.setPointerCapture?.(pointerId); } catch {}
+        }
+        const vw = Number(window.innerWidth || 1280);
+        const curW = dock.getBoundingClientRect().width || startRect.width || 258;
+        const rawLeft = startRect.left + dx;
+        const clampedLeft = Math.min(Math.max(0, vw - curW), Math.max(0, rawLeft));
+        const clampedTop = _clampHwDockTop(startRect.top + dy, dock);
+        dock.style.right = 'auto';
+        dock.style.left = `${Math.round(clampedLeft)}px`;
+        if (clampedTop !== null) dock.style.top = `${clampedTop}px`;
+      };
+
+      const onEnd = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onEnd);
+        window.removeEventListener('pointercancel', onEnd);
+        if (!dragging) return;
+        dock.classList.remove('is-dragging');
+        const rect = dock.getBoundingClientRect();
+        const vw = Number(window.innerWidth || 1280);
+        const side = (rect.left + rect.width / 2) < (vw / 2) ? 'left' : 'right';
+        const finalTop = _clampHwDockTop(rect.top, dock);
+        _applyHwDockPos({ side, top: finalTop });
+        _saveHwDockPos(side, finalTop !== null ? finalTop : rect.top);
+        if (isToggleBtn) {
+          _hwDockSuppressToggleClick = true;
+          setTimeout(() => { _hwDockSuppressToggleClick = false; }, 60);
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onEnd);
+      window.addEventListener('pointercancel', onEnd);
+    });
+  };
+
+  attachHandle(toggle, true);
+  attachHandle(hd, false);
+}
+
 export function setHwDockCollapsed(collapsed, persist = false) {
   const dock = document.getElementById('hwDock');
   const toggle = document.getElementById('hwDockToggle');
-  const arrow = document.getElementById('hwDockArrow');
   const c = !!collapsed;
   if (dock) dock.classList?.toggle('collapsed', c);
-  if (arrow) arrow.textContent = c ? '‹' : '›';
+  _syncHwDockArrow();
   if (toggle) {
     toggle.setAttribute?.('aria-expanded', c ? 'false' : 'true');
-    toggle.title = c ? '展开硬件监控' : '折叠硬件监控';
+    toggle.title = c ? '展开硬件监控（可拖动左右/上下调整位置）' : '折叠硬件监控（可拖动左右/上下调整位置）';
   }
   if (persist) {
     try { localStorage.setItem(HW_DOCK_STORAGE_KEY, c ? '1' : '0'); } catch {}
@@ -388,6 +520,7 @@ export function setHwDockCollapsed(collapsed, persist = false) {
 }
 
 export function toggleHwDock() {
+  if (_hwDockSuppressToggleClick) return;
   const dock = document.getElementById('hwDock');
   setHwDockCollapsed(!(dock && dock.classList?.contains('collapsed')), true);
 }
@@ -409,6 +542,8 @@ function _hwDockAutoCollapseNeeded() {
 }
 
 export function initHwDock() {
+  const pos = _readHwDockPos();
+  if (pos) _applyHwDockPos(pos);
   let saved = null;
   try { saved = localStorage.getItem(HW_DOCK_STORAGE_KEY); } catch {}
   if (saved === '1' || saved === '0') {
@@ -416,9 +551,12 @@ export function initHwDock() {
   } else {
     setHwDockCollapsed(_hwDockAutoCollapseNeeded(), false);
   }
+  _bindHwDockDrag();
   if (typeof window !== 'undefined' && !window._hwDockResizeBound && typeof window.addEventListener === 'function') {
     window._hwDockResizeBound = true;
     window.addEventListener('resize', () => {
+      const curPos = _readHwDockPos();
+      if (curPos) _applyHwDockPos(curPos);
       let pref = null;
       try { pref = localStorage.getItem(HW_DOCK_STORAGE_KEY); } catch {}
       if (pref !== '1' && pref !== '0') {

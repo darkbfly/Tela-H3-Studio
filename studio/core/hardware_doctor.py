@@ -1140,7 +1140,7 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
     except OSError:
         return defaults
     with caps_lock:
-        if caps_cache["sig"] == sig and isinstance(caps_cache["caps"], dict):
+        if caps_cache.get("sig") == sig and isinstance(caps_cache.get("caps"), dict):
             return dict(caps_cache["caps"])
     if not app_attr("check_cublas_installed", check_cublas_installed)():
         return defaults

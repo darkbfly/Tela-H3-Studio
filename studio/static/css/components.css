@@ -44,13 +44,27 @@
 .btn-red:hover:not(:disabled) { background: #FEE2E2; }
 .btn-primary {
   width: 100%; border: none; border-radius: 11px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   background: var(--blue); color: #fff;
   padding: 12px 18px; font-size: 14px; font-weight: 600;
-  cursor: pointer; transition: 0.15s;
+  cursor: pointer; transition: background 0.15s, transform 0.08s, opacity 0.15s, box-shadow 0.15s;
   box-shadow: 0 4px 14px rgba(37, 99, 235, 0.22);
 }
 .btn-primary:hover:not(:disabled) { background: var(--blue-h); }
+.btn-primary:active:not(:disabled), .btn-queue-add:active:not(:disabled) { transform: scale(0.985); }
 .btn-primary:disabled, .btn-queue-add:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
+.btn-primary.is-submitting, .btn-queue-add.is-submitting {
+  opacity: 0.88; cursor: wait; position: relative;
+}
+.btn-primary.is-submitting::before, .btn-queue-add.is-submitting::before {
+  content: ""; width: 14px; height: 14px; flex: 0 0 14px;
+  border-radius: 50%; border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: telaBtnSpin 0.7s linear infinite;
+}
+@keyframes telaBtnSpin {
+  to { transform: rotate(360deg); }
+}
 .model-readiness { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:8px 0; font-size:13px; color:var(--ink-2); }
 .model-readiness.is-blocked { color:var(--red); }
 
@@ -456,11 +470,12 @@ html[data-theme="dark"] .gal-card.starred:hover, html[data-theme="dark"] .gal-ca
 .cta-row { display: flex; gap: 8px; align-items: stretch; }
 .cta-row .btn-primary { flex: 1; }
 .btn-queue-add {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   padding: 0 14px; border-radius: 11px; border: 1.5px solid var(--blue-l);
   background: var(--blue-s); color: var(--blue); font-weight: 700; font-size: 13px;
-  cursor: pointer; white-space: nowrap; transition: 0.15s;
+  cursor: pointer; white-space: nowrap; transition: background 0.15s, border-color 0.15s, transform 0.08s, opacity 0.15s;
 }
-.btn-queue-add:hover { background: #DBEAFE; border-color: var(--blue); }
+.btn-queue-add:hover:not(:disabled) { background: #DBEAFE; border-color: var(--blue); }
 .q-badge {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px;
