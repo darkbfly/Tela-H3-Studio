@@ -1000,7 +1000,7 @@ function _bwRenderLightboxBody() {
   } else if (isImg) {
     mediaEl.innerHTML = `<img id="bwLbImg" src="${esc(it.url)}" alt="${esc(it.name || '')}" />`;
   } else {
-    mediaEl.innerHTML = `<video id="bwLbVideo" src="${esc(it.url)}" controls autoplay playsinline></video>`;
+    mediaEl.innerHTML = `<video id="bwLbVideo" src="${esc(it.url)}" controls playsinline></video>`;
   }
 
   actEl.innerHTML = `

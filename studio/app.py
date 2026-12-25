@@ -227,6 +227,14 @@ def main() -> None:
     url = f"http://127.0.0.1:{port}"
     cfg = load_config()
     mcp_st = _sync_mcp_server_from_config(cfg) if cfg.get("mcp_lan_enabled") else None
+    if cfg.get("tela_serve_enabled"):
+        def _autostart_tela_serve() -> None:
+            try:
+                from studio.services.tela_server import TELA_SERVE
+                TELA_SERVE.ensure_started(cfg)
+            except Exception as exc:
+                print(f"  [tela serve] 自动启动失败: {exc}")
+        threading.Thread(target=_autostart_tela_serve, daemon=True).start()
     integrity_st = verify_studio_integrity(trigger="startup")
     banner_1, banner_2 = format_anti_resale_banner_lines()
     print("\n========================================================")

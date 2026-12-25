@@ -1549,15 +1549,10 @@ html[data-theme="dark"] .bp-source-badge.origin-comfy { color: #6EE7B7; }
   justify-content: center;
 }
 
-/* Hide legacy empty stage preview box & collapse toggle purely inside Beginner Mode */
+/* Hide legacy empty stage preview box purely inside Beginner Mode */
 #beginnerView.bw-shell #stagePreviewWrap,
-#beginnerView.bw-shell #stageCollapsedBar,
-#beginnerView.bw-shell #galCollapsedBar,
-#beginnerView.bw-shell #galCollapseBtn {
+#beginnerView.bw-shell #stageCollapsedBar {
   display: none !important;
-}
-#beginnerView.bw-shell #galBodyWrap {
-  display: block !important;
 }
 #beginnerView.bw-shell .bw-gallery-section {
   width: 100%;

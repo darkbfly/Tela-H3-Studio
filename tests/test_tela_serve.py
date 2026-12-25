@@ -112,7 +112,8 @@ class TelaServeTests(unittest.TestCase):
     def test_config_persists_and_validates_tela_serve_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "studio_config.json"
-            with patch.object(tela, "CONFIG_FILE", cfg_path):
+            with patch.object(tela, "CONFIG_FILE", cfg_path), \
+                    patch("studio.services.tela_server.TELA_SERVE.ensure_started"):
                 r = tela.api_save_settings(tela.SettingsReq(
                     tela_serve_enabled=True,
                     tela_serve_port=18765,
@@ -174,6 +175,51 @@ class TelaServeTests(unittest.TestCase):
             self.assertIn("--quant", startup)
             self.assertIn("--text-encoder", startup)
             self.assertIn("--vram-budget", startup)
+            self.assertTrue(out_p.endswith("out.mp4"))
+
+    def test_translate_ref2va_with_qkv_chunk_window_frames_preview_and_ref_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_file = Path(tmp) / "p.txt"
+            prompt_file.write_text("integrated_multimodal_description: test", encoding="utf-8")
+            ref_img = Path(tmp) / "ref.webp"
+            ref_img.write_bytes(b"RIFFFAKEWEBP")
+            cmd = [
+                "tela.exe", "render",
+                "--checkpoint", "minimax-h3-ref2va-int4.safetensors",
+                "--quant", "dit=w4a8",
+                "--quant", "vae-video-dec=int8",
+                "--cuda-graph", "auto",
+                "--vram-budget", "12gb",
+                "--qkv-chunk", "auto",
+                "--spark", "on",
+                "--lora", "pika_h3_flex_ref2va_v1_bf16.safetensors:1:branch",
+                "--lora", "E:/ComfyUI/models/loras/motion.safetensors:0.8:branch",
+                "--sampler", "lcm",
+                "--cfg", "1.0",
+                "--knots", "1,0.5,0",
+                "--size", "608x832",
+                "--frames", "124",
+                "--audio", "generate",
+                "--crf", "16",
+                "--pix-fmt", "yuv420p",
+                "--seed", "873365688",
+                "--window-frames", "124",
+                "--ref", f"{ref_img}:0.92mp",
+                "--video-codec", "auto",
+                "--preview", "linear",
+                "--prompt", f"@{prompt_file}",
+                "-o", str(Path(tmp) / "out.mp4"),
+            ]
+            ep, payload, startup, out_p, reason = translate_tela_render_cmd_to_serve(cmd)
+            self.assertEqual(ep, "/v1/videos")
+            self.assertEqual(reason, "")
+            self.assertIn("--qkv-chunk", startup)
+            self.assertEqual(payload["window_frames"], 124)
+            self.assertNotIn("preview", payload)
+            self.assertEqual(len(payload["lora"]), 2)
+            self.assertIsInstance(payload["refs"][0], dict)
+            self.assertEqual(payload["refs"][0]["size"], "0.92mp")
+            self.assertTrue(payload["refs"][0]["data"].startswith("data:image/webp;base64,"))
             self.assertTrue(out_p.endswith("out.mp4"))
 
     def test_translate_unsupported_flags_and_image_t2i(self):

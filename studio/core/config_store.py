@@ -593,6 +593,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "tela_serve_enabled": False,
     "tela_serve_port": 8765,
     "tela_serve_idle_unload": 300,
+    "tela_serve_api_key": "",
     "extra_models_dirs": [],
     "gpu_device": 0,
     "vram_policy": "auto",  # auto | quality | speed | low_vram
@@ -669,6 +670,7 @@ def load_config() -> dict[str, Any]:
     serve_port_v = _safe_int(cfg.get("tela_serve_port"), 8765)
     cfg["tela_serve_port"] = serve_port_v if 1024 <= serve_port_v <= 65535 else 8765
     cfg["tela_serve_idle_unload"] = max(0, min(86400, _safe_int(cfg.get("tela_serve_idle_unload"), 300)))
+    cfg["tela_serve_api_key"] = str(cfg.get("tela_serve_api_key") or "").strip()
     cfg["text_quant"] = app_attr("_normalize_text_quant", _normalize_text_quant)(str(cfg.get("text_quant") or "auto"))
     cfg["text_int4"] = cfg["text_quant"] == "int4"
     cfg["preview_mode"] = app_attr("_normalize_preview_mode", _normalize_preview_mode)(cfg.get("preview_mode"))

@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 import requests
 
-from studio.core.config_store import _tela_runtime_env, load_config
+from studio.core.config_store import _tela_runtime_env, load_config, save_config
 from studio.core.context import BIN_DIR, TELA_EXE, app_attr, no_window_flags
 from studio.core.hardware_doctor import inject_nvidia_cuda_paths, tela_working_dir
 
@@ -29,6 +29,7 @@ _SERVE_STARTUP_VALUE_FLAGS: frozenset[str] = frozenset({
     "--vram-budget",
     "--ram-budget",
     "--cuda-graph",
+    "--qkv-chunk",
     "--spill-dir",
     "--gpu-limit",
     "--video-vae",
@@ -79,7 +80,6 @@ _UNSUPPORTED_CLI_FLAGS: frozenset[str] = frozenset({
     "--guidance",
     "--slg",
     "--spark-reblock-reuse",
-    "--window-frames",
     "--window-blend",
     "--window-rope",
     "--ref-cache",
@@ -122,6 +122,7 @@ _VIDEO_HTTP_KEY_MAP: dict[str, str] = {
     "--pix-fmt": "pix_fmt",
     "--video-codec": "video_codec",
     "--video-preset": "video_preset",
+    "--window-frames": "window_frames",
     "--window-overlap": "window_overlap",
 }
 
@@ -144,6 +145,7 @@ _INT_KEYS: frozenset[str] = frozenset({
     "steps",
     "crf",
     "spark_min_rows",
+    "window_frames",
     "window_overlap",
 })
 _FLOAT_KEYS: frozenset[str] = frozenset({
@@ -290,12 +292,22 @@ def translate_tela_render_cmd_to_serve(
             if i + 1 >= n:
                 return None, None, [], None, "参数 --ref 缺少值"
             ref_path, ref_mod = _parse_ref_path_and_suffix(str(cmd[i + 1]))
-            if ref_mod:
-                return None, None, [], None, f"常驻模式暂不支持带修饰符的参考图参数（{ref_mod}）"
             data_uri, err = _file_to_data_uri(ref_path)
             if not data_uri:
                 return None, None, [], None, err
-            refs.append(data_uri)
+            if ref_mod:
+                mod_clean = ref_mod.lstrip(":").strip()
+                if ":" in mod_clean or not mod_clean:
+                    return None, None, [], None, f"常驻模式暂不支持带复合修饰符的参考图参数（{ref_mod}）"
+                mod_low = mod_clean.lower()
+                if mod_low in ("match", "max") or mod_low.endswith("mp") or (
+                    "x" in mod_low and all(p.isdigit() for p in mod_low.split("x", 1))
+                ):
+                    refs.append({"data": data_uri, "size": mod_clean})
+                else:
+                    return None, None, [], None, f"常驻模式暂不支持参考图修饰符（{ref_mod}）"
+            else:
+                refs.append(data_uri)
             i += 2
             continue
 
@@ -476,6 +488,14 @@ class TelaServeManager:
             return None
         return None
 
+    def _verify_auth(self, timeout: float = 1.5) -> bool:
+        """Verifies the active listener accepts our in-memory Bearer API key."""
+        try:
+            r = self._session.get(f"{self.base_url}/v1/models", headers=self._headers(), timeout=timeout)
+            return r.status_code == 200
+        except Exception:
+            return False
+
     def status(self, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         c = cfg if isinstance(cfg, dict) else app_attr("load_config", load_config)()
         enabled = bool(c.get("tela_serve_enabled", False))
@@ -549,7 +569,15 @@ class TelaServeManager:
             extra_flags = list(sig[5])
             self._port = port
             self._idle_unload_seconds = idle_s
-            self._api_key = secrets.token_urlsafe(24)
+            fixed_key = str(c.get("tela_serve_api_key") or "").strip()
+            if not fixed_key:
+                fixed_key = secrets.token_urlsafe(24)
+                c["tela_serve_api_key"] = fixed_key
+                try:
+                    app_attr("save_config", save_config)(c)
+                except Exception:
+                    pass
+            self._api_key = fixed_key
             self._last_error = ""
 
             cmd = [
@@ -611,20 +639,19 @@ class TelaServeManager:
                     self._last_error = f"tela serve 提前退出：{err_out[-400:] if err_out else '请检查端口是否被占用'}"
                     raise RuntimeError(self._last_error)
             health = self._fetch_health(timeout=1.0)
-            if health is not None:
+            if health is not None and self._verify_auth(timeout=1.0):
                 return self.status(c)
             time.sleep(0.25)
 
         self.stop()
         with self._lock:
-            self._last_error = f"等待 tela serve 就绪超时（{int(wait_timeout)}s）"
+            self._last_error = f"等待 tela serve 就绪超时（{int(wait_timeout)}s，如端口 {port} 已被旧的 tela.exe 占用请先结束或更换端口）"
         raise RuntimeError(self._last_error)
 
     def _stop_locked(self) -> None:
         proc = self._proc
         self._proc = None
         self._sig = None
-        self._api_key = ""
         if proc is None:
             return
         try:

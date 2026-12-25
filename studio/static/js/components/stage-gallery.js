@@ -263,9 +263,11 @@ export function isStagePreviewCollapsed() {
 
 export function isGalleryCollapsed() {
   try {
-    return typeof localStorage !== 'undefined' && localStorage?.getItem?.(_GALLERY_COLLAPSED_KEY) === '1';
+    if (typeof localStorage === 'undefined') return true;
+    const saved = localStorage?.getItem?.(_GALLERY_COLLAPSED_KEY);
+    return saved === null ? true : saved === '1';
   } catch {
-    return false;
+    return true;
   }
 }
 

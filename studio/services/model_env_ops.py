@@ -1716,6 +1716,7 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
     prev_tbd = str(orig_cfg.get("tela_bin_dir") or "")
     models_dir_to_persist = ""
     tela_bin_touched = False
+    tela_serve_touched = False
     need_inv_caches = False
     inv_caches = app_attr("_invalidate_gpu_caches", _invalidate_gpu_caches)
     get_doc_fn = app_attr("get_cached_doctor", get_cached_doctor)
@@ -1749,13 +1750,19 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         need_inv_caches = True
     if req.tela_serve_enabled is not None:
         cfg["tela_serve_enabled"] = bool(req.tela_serve_enabled)
+        tela_serve_touched = True
     if req.tela_serve_port is not None:
         sp_val = int(req.tela_serve_port)
         if not (1024 <= sp_val <= 65535):
             raise HTTPException(status_code=400, detail="常驻服务端口必须在 1024-65535 之间")
-        cfg["tela_serve_port"] = sp_val
+        if int(cfg.get("tela_serve_port") or 8765) != sp_val:
+            cfg["tela_serve_port"] = sp_val
+            tela_serve_touched = True
     if req.tela_serve_idle_unload is not None:
-        cfg["tela_serve_idle_unload"] = max(0, min(86400, int(req.tela_serve_idle_unload)))
+        idle_val = max(0, min(86400, int(req.tela_serve_idle_unload)))
+        if int(cfg.get("tela_serve_idle_unload") or 300) != idle_val:
+            cfg["tela_serve_idle_unload"] = idle_val
+            tela_serve_touched = True
     if req.gpu_device is not None:
         cfg["gpu_device"] = max(0, int(req.gpu_device))
         need_inv_caches = True
@@ -1956,6 +1963,18 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         if mcp_touched
         else app_attr("_build_mcp_status", _build_mcp_status)(cfg)
     )
+    if tela_serve_touched:
+        from studio.services.tela_server import TELA_SERVE
+        if cfg.get("tela_serve_enabled"):
+            _cfg_snap = dict(cfg)
+            def _bg_start_serve() -> None:
+                try:
+                    TELA_SERVE.ensure_started(_cfg_snap)
+                except Exception:
+                    pass
+            app_attr("threading", threading).Thread(target=_bg_start_serve, daemon=True).start()
+        else:
+            TELA_SERVE.stop()
     safe_cfg = dict(cfg)
     safe_cfg["has_llm_key"] = bool((cfg.get("llm_api_key") or "").strip())
     safe_cfg["llm_api_key"] = ""
