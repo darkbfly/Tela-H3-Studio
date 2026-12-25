@@ -255,6 +255,79 @@ class TelaServeTests(unittest.TestCase):
         self.assertIn("running", st)
         self.assertFalse(st["running"])
 
+    def test_translate_ignores_preview_and_supports_vae_decode_and_spark_topk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [
+                "tela.exe", "render",
+                "--models", tmp,
+                "--checkpoint", "minimax-h3-fl2va-int4.safetensors",
+                "--quant", "dit=w4a8",
+                "--video-vae", "video_vae.safetensors",
+                "--video-vae-decode", "video_vae.safetensors",
+                "--quant", "vae-video-dec=int8",
+                "--cuda-graph", "auto",
+                "--spark", "on",
+                "--spark-topk", "0.25",
+                "--step-cache", "tea",
+                "--step-cache-thresh", "0.15",
+                "--preview", "auto",
+                "--prompt", "A calm lake at dawn",
+                "--size", "1280x736",
+                "--frames", "121",
+                "-o", str(Path(tmp) / "out.mp4"),
+            ]
+            ep, payload, startup, out_p, reason = translate_tela_render_cmd_to_serve(cmd)
+            self.assertEqual(ep, "/v1/videos")
+            self.assertEqual(reason, "")
+            self.assertEqual(payload["spark_topk"], 0.25)
+            self.assertEqual(payload["step_cache_thresh"], 0.15)
+            self.assertIn("--video-vae-decode", startup)
+            self.assertNotIn("--preview", startup)
+            self.assertNotIn("preview", payload)
+            # Order preserved: --video-vae-decode must stay before --quant vae-video-dec=int8
+            self.assertLess(startup.index("--video-vae-decode"), startup.index("vae-video-dec=int8"))
+            self.assertTrue(out_p.endswith("out.mp4"))
+
+    def test_normalize_startup_flags_preserves_order_and_deduplicates(self):
+        flags = [
+            "--quant", "dit=w4a8",
+            "--video-vae-decode", "vae.safetensors",
+            "--quant", "vae-video-dec=int8",
+            "--quant", "dit=w4a8",
+        ]
+        norm = TelaServeManager._normalize_startup_flags(flags)
+        self.assertEqual(
+            norm,
+            (
+                "--quant", "dit=w4a8",
+                "--video-vae-decode", "vae.safetensors",
+                "--quant", "vae-video-dec=int8",
+            ),
+        )
+
+    def test_session_bypasses_system_proxy_and_fallback_releases_vram(self):
+        mgr = TelaServeManager()
+        self.assertFalse(mgr._session.trust_env)
+
+        logs: list[str] = []
+        stopped = {"called": False}
+
+        def _fake_stop():
+            stopped["called"] = True
+            return {"running": False}
+
+        with patch.object(mgr, "_is_proc_alive", return_value=True), \
+             patch.object(mgr, "_fetch_health", return_value={"vram_loaded": True}), \
+             patch.object(mgr, "stop", side_effect=_fake_stop):
+            rc = mgr.try_run_render_cmd(
+                ["tela.exe", "render", "--checkpoint", "m.safetensors", "--prompt", "hi", "--shots", "s.json", "-o", "out.mp4"],
+                cfg={"tela_serve_enabled": True},
+                log_cb=logs.append,
+            )
+        self.assertIsNone(rc)
+        self.assertTrue(stopped["called"])
+        self.assertTrue(any("释放常驻显存" in m for m in logs))
+
 
 if __name__ == "__main__":
     unittest.main()

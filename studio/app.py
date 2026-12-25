@@ -254,6 +254,10 @@ def main() -> None:
             MCP_SERVER.stop()
         except Exception:
             pass
+        try:
+            TELA_SERVE.stop()
+        except Exception:
+            pass
     exit_code = _EXIT_CODE_OVERRIDE or _core_context._EXIT_CODE_OVERRIDE
     if exit_code:
         sys.exit(exit_code)

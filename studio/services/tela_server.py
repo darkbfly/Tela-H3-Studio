@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import atexit
 import base64
+from collections import deque
 import mimetypes
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import threading
@@ -30,6 +32,7 @@ _SERVE_STARTUP_VALUE_FLAGS: frozenset[str] = frozenset({
     "--spill-dir",
     "--gpu-limit",
     "--video-vae",
+    "--video-vae-decode",
     "--audio-vae",
 })
 
@@ -43,6 +46,7 @@ _IGNORED_CLI_VALUE_FLAGS: frozenset[str] = frozenset({
     "-o",
     "--width",
     "--height",
+    "--preview",
 })
 
 _IGNORED_CLI_BOOL_FLAGS: frozenset[str] = frozenset({
@@ -111,7 +115,9 @@ _VIDEO_HTTP_KEY_MAP: dict[str, str] = {
     "--spark-tau": "spark_tau",
     "--spark-warmup": "spark_warmup",
     "--spark-min-rows": "spark_min_rows",
+    "--spark-topk": "spark_topk",
     "--step-cache": "step_cache",
+    "--step-cache-thresh": "step_cache_thresh",
     "--crf": "crf",
     "--pix-fmt": "pix_fmt",
     "--video-codec": "video_codec",
@@ -144,7 +150,16 @@ _FLOAT_KEYS: frozenset[str] = frozenset({
     "cfg",
     "spark_tau",
     "spark_warmup",
+    "spark_topk",
+    "step_cache_thresh",
 })
+
+
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_SERVE_PROGRESS_RE = re.compile(
+    r"\b(step\s+\d+/\d+|done\s+\d+/\d+|loading|encode|decode|calibrate|unload|oom|error|failed)\b",
+    re.IGNORECASE,
+)
 
 
 class TelaServeFallbackError(RuntimeError):
@@ -354,9 +369,16 @@ class TelaServeManager:
         self._proc: subprocess.Popen[Any] | None = None
         self._api_key: str = ""
         self._sig: tuple[Any, ...] | None = None
+        self._last_startup_flags: tuple[str, ...] = ()
         self._port: int = 8765
         self._idle_unload_seconds: int = 300
         self._last_error: str = ""
+        self._stderr_tail: deque[str] = deque(maxlen=200)
+        self._stderr_thread: threading.Thread | None = None
+        self._active_log_cb: Callable[[str], None] | None = None
+        self._session = requests.Session()
+        # Never route localhost 127.0.0.1 traffic through system/Clash HTTP proxies.
+        self._session.trust_env = False
         atexit.register(self._safe_atexit_stop)
 
     def _safe_atexit_stop(self) -> None:
@@ -378,22 +400,75 @@ class TelaServeManager:
     def _is_proc_alive(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
+    @staticmethod
+    def _normalize_startup_flags(startup_flags: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
+        """Deduplicates repeated (flag, value) pairs while preserving CLI order."""
+        raw = [str(x) for x in (startup_flags or ())] 
+        out: list[str] = []
+        seen: set[tuple[str, str]] = set()
+        i = 0
+        while i < len(raw):
+            tok = raw[i]
+            if tok.startswith("-") and i + 1 < len(raw):
+                pair = (tok, raw[i + 1])
+                if pair not in seen:
+                    seen.add(pair)
+                    out.extend(pair)
+                i += 2
+            else:
+                out.append(tok)
+                i += 1
+        return tuple(out)
+
     def _build_sig(
         self,
         cfg: dict[str, Any],
         tela_exe: Path,
-        startup_flags: list[str] | None = None,
+        startup_flags: list[str] | tuple[str, ...] | None = None,
     ) -> tuple[Any, ...]:
         port = int(cfg.get("tela_serve_port") or 8765)
         idle_s = max(0, int(cfg.get("tela_serve_idle_unload") or 0))
         models_dir = str(cfg.get("models_dir") or "").strip()
         device = max(0, int(cfg.get("gpu_device") or 0))
-        extra = tuple(str(x) for x in (startup_flags or ()))
+        extra = self._normalize_startup_flags(startup_flags)
         return (str(tela_exe), models_dir, port, idle_s, device, extra)
+
+    def _start_stderr_drainer(self, proc: subprocess.Popen[Any]) -> None:
+        """Continuously drains `tela serve` stderr to prevent Windows PIPE buffer deadlocks."""
+        stream = getattr(proc, "stderr", None)
+        if stream is None:
+            return
+        self._stderr_tail.clear()
+
+        def _drain() -> None:
+            last_forwarded = ""
+            try:
+                while True:
+                    line = stream.readline()
+                    if not line:
+                        break
+                    for seg in str(line).replace("\r", "\n").splitlines():
+                        clean = " ".join(_ANSI_STRIP_RE.sub("", seg).split())
+                        if not clean:
+                            continue
+                        self._stderr_tail.append(clean)
+                        cb = self._active_log_cb
+                        if cb is not None and clean != last_forwarded and _SERVE_PROGRESS_RE.search(clean):
+                            last_forwarded = clean
+                            try:
+                                cb(f"  [tela serve] {clean[:180]}")
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+
+        t = threading.Thread(target=_drain, name="tela-serve-stderr", daemon=True)
+        t.start()
+        self._stderr_thread = t
 
     def _fetch_health(self, timeout: float = 1.5) -> dict[str, Any] | None:
         try:
-            r = requests.get(f"{self.base_url}/health", headers=self._headers(), timeout=timeout)
+            r = self._session.get(f"{self.base_url}/health", headers=self._headers(), timeout=timeout)
             if r.status_code == 200:
                 data = r.json()
                 return data if isinstance(data, dict) else None
@@ -441,6 +516,7 @@ class TelaServeManager:
         *,
         startup_flags: list[str] | None = None,
         wait_timeout: float = 15.0,
+        log_cb: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         c = cfg if isinstance(cfg, dict) else app_attr("load_config", load_config)()
         tela_exe = Path(app_attr("TELA_EXE", TELA_EXE))
@@ -450,14 +526,21 @@ class TelaServeManager:
                 self._last_error = f"找不到 tela 内核可执行文件：{tela_exe}"
             raise RuntimeError(self._last_error)
 
-        sig = self._build_sig(c, tela_exe, startup_flags=startup_flags)
+        logger = log_cb or (lambda _m: None)
         with self._lock:
+            effective_flags = list(self._last_startup_flags) if (startup_flags is None and self._last_startup_flags) else startup_flags
+            sig = self._build_sig(c, tela_exe, startup_flags=effective_flags)
             if self._is_proc_alive() and self._sig == sig:
                 health = self._fetch_health(timeout=1.5)
                 if health is not None:
+                    loaded_hint = "显存已常驻" if health.get("vram_loaded") else "待首次加载"
+                    logger(f"  [tela serve] 复用常驻服务（127.0.0.1:{self._port} · {loaded_hint}）")
                     return self.status(c)
             if self._is_proc_alive():
+                logger("  [tela serve] 启动参数与当前常驻实例不同，正在重启服务以应用新参数...")
                 self._stop_locked()
+            if sig[5]:
+                self._last_startup_flags = sig[5]
 
             port = int(sig[2])
             idle_s = int(sig[3])
@@ -508,6 +591,7 @@ class TelaServeManager:
                     creationflags=cflags,
                 )
                 self._sig = sig
+                self._start_stderr_drainer(self._proc)
             except Exception as exc:
                 self._proc = None
                 self._sig = None
@@ -518,12 +602,10 @@ class TelaServeManager:
         while time.monotonic() < deadline:
             with self._lock:
                 if not self._is_proc_alive():
-                    err_out = ""
-                    try:
-                        if self._proc is not None and self._proc.stderr is not None:
-                            err_out = (self._proc.stderr.read() or "").strip()
-                    except Exception:
-                        pass
+                    drainer = self._stderr_thread
+                    if drainer is not None and drainer.is_alive():
+                        drainer.join(timeout=0.3)
+                    err_out = "\n".join(self._stderr_tail).strip()
                     self._proc = None
                     self._sig = None
                     self._last_error = f"tela serve 提前退出：{err_out[-400:] if err_out else '请检查端口是否被占用'}"
@@ -574,9 +656,9 @@ class TelaServeManager:
     ) -> dict[str, Any]:
         """Submits a video generation job to `tela serve` and downloads the result MP4."""
         logger = log_cb or (lambda _m: None)
-        self.ensure_started(cfg, startup_flags=startup_flags)
+        self.ensure_started(cfg, startup_flags=startup_flags, log_cb=logger)
         hdrs = {**self._headers(), "Content-Type": "application/json"}
-        resp = requests.post(f"{self.base_url}/v1/videos", json=payload, headers=hdrs, timeout=30)
+        resp = self._session.post(f"{self.base_url}/v1/videos", json=payload, headers=hdrs, timeout=30)
         if resp.status_code in (400, 404, 405, 501):
             raise TelaServeFallbackError(
                 f"tela serve 拒绝请求 (HTTP {resp.status_code}): {resp.text[:300]}"
@@ -589,16 +671,18 @@ class TelaServeManager:
             raise RuntimeError(f"tela serve 未返回任务 ID：{job}")
         logger(f"  [tela serve] 已提交常驻任务 {job_id}（model={payload.get('model')}），等待推理完成...")
 
+        self._active_log_cb = logger
         try:
             last_status = ""
+            last_progress = ""
             while True:
                 if cancel_cb and cancel_cb():
                     try:
-                        requests.delete(f"{self.base_url}/v1/videos/{job_id}", headers=self._headers(), timeout=5)
+                        self._session.delete(f"{self.base_url}/v1/videos/{job_id}", headers=self._headers(), timeout=5)
                     except Exception:
                         pass
                     raise RuntimeError("任务已取消")
-                st_resp = requests.get(f"{self.base_url}/v1/videos/{job_id}", headers=self._headers(), timeout=15)
+                st_resp = self._session.get(f"{self.base_url}/v1/videos/{job_id}", headers=self._headers(), timeout=15)
                 if st_resp.status_code != 200:
                     raise RuntimeError(f"查询任务状态失败 (HTTP {st_resp.status_code}): {st_resp.text[:200]}")
                 st_data = st_resp.json()
@@ -606,6 +690,17 @@ class TelaServeManager:
                 if status and status != last_status:
                     last_status = status
                     logger(f"  [tela serve] 任务状态：{status}")
+                prog = st_data.get("progress")
+                step = st_data.get("step")
+                total_steps = st_data.get("total_steps") or st_data.get("steps")
+                prog_str = ""
+                if step is not None and total_steps:
+                    prog_str = f"step {step}/{total_steps}"
+                elif prog is not None:
+                    prog_str = f"{prog}%" if isinstance(prog, (int, float)) else str(prog)
+                if prog_str and prog_str != last_progress:
+                    last_progress = prog_str
+                    logger(f"  [tela serve] 推理进度：{prog_str}")
                 if status in ("completed", "succeeded", "done"):
                     break
                 if status in ("failed", "error", "cancelled", "canceled"):
@@ -613,7 +708,7 @@ class TelaServeManager:
                     raise RuntimeError(f"tela serve 渲染失败：{err_msg}")
                 time.sleep(max(0.1, float(poll_interval)))
 
-            dl_resp = requests.get(
+            dl_resp = self._session.get(
                 f"{self.base_url}/v1/videos/{job_id}/content",
                 headers=self._headers(),
                 stream=True,
@@ -631,8 +726,9 @@ class TelaServeManager:
             logger(f"  [tela serve] ✓ 成片已保存：{out_path}")
             return {"ok": True, "job_id": job_id, "output_path": str(out_path)}
         finally:
+            self._active_log_cb = None
             try:
-                requests.delete(f"{self.base_url}/v1/videos/{job_id}", headers=self._headers(), timeout=5)
+                self._session.delete(f"{self.base_url}/v1/videos/{job_id}", headers=self._headers(), timeout=5)
             except Exception:
                 pass
 
@@ -647,10 +743,14 @@ class TelaServeManager:
     ) -> dict[str, Any]:
         """Submits a text-to-image job to `tela serve` and writes the returned image bytes."""
         logger = log_cb or (lambda _m: None)
-        self.ensure_started(cfg, startup_flags=startup_flags)
+        self.ensure_started(cfg, startup_flags=startup_flags, log_cb=logger)
         hdrs = {**self._headers(), "Content-Type": "application/json"}
         logger(f"  [tela serve] 正在通过常驻服务生成图像（model={payload.get('model') or 'default'}）...")
-        resp = requests.post(f"{self.base_url}/v1/images/generations", json=payload, headers=hdrs, timeout=300)
+        self._active_log_cb = logger
+        try:
+            resp = self._session.post(f"{self.base_url}/v1/images/generations", json=payload, headers=hdrs, timeout=300)
+        finally:
+            self._active_log_cb = None
         if resp.status_code in (400, 404, 405, 501):
             raise TelaServeFallbackError(
                 f"tela serve 拒绝图像请求 (HTTP {resp.status_code}): {resp.text[:300]}"
@@ -668,6 +768,17 @@ class TelaServeManager:
         tmp.replace(out_path)
         logger(f"  [tela serve] ✓ 图像已保存：{out_path}")
         return {"ok": True, "output_path": str(out_path)}
+
+    def _release_vram_before_cli_fallback(self, logger: Callable[[str], None]) -> None:
+        """Stops a VRAM-loaded resident daemon before CLI fallback to avoid GPU OOM."""
+        with self._lock:
+            alive = self._is_proc_alive()
+        if not alive:
+            return
+        health = self._fetch_health(timeout=1.0)
+        if health is None or bool(health.get("vram_loaded", False)):
+            self.stop()
+            logger("  [tela serve] 已临时释放常驻显存，避免与 tela render 争抢显存导致 OOM。")
 
     def try_run_render_cmd(
         self,
@@ -689,6 +800,7 @@ class TelaServeManager:
         endpoint, payload, startup_flags, out_path_s, reason = translate_tela_render_cmd_to_serve(cmd)
         if not endpoint or payload is None or not out_path_s:
             logger(f"  [tela serve] {reason}，自动回退至 tela render。")
+            self._release_vram_before_cli_fallback(logger)
             return None
 
         out_path = Path(out_path_s)
@@ -713,6 +825,7 @@ class TelaServeManager:
             return 0
         except TelaServeFallbackError as fb_exc:
             logger(f"  [tela serve] {fb_exc}，自动回退至 tela render。")
+            self._release_vram_before_cli_fallback(logger)
             return None
         except RuntimeError as exc:
             if cancel_cb and cancel_cb():
