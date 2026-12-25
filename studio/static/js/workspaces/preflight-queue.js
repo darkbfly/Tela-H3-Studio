@@ -1540,7 +1540,7 @@ function _setGenerateButtonsBusy(busy, queueMode = false, label = '') {
       el.disabled = snap[id].disabled;
     }
   });
-  if (typeof renderModelReadiness === 'function') renderModelReadiness();
+  if (modelReadiness && typeof renderModelReadiness === 'function') renderModelReadiness(modelReadiness);
 }
 
 export async function submitGeneration(skipWarningConfirm = false, queueMode = false, confirmedToken = null) {
