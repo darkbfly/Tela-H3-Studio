@@ -159,7 +159,7 @@ _FLOAT_KEYS: frozenset[str] = frozenset({
 
 _ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _SERVE_PROGRESS_RE = re.compile(
-    r"\b(step\s+\d+/\d+|done\s+\d+/\d+|loading|encode|decode|calibrate|unload|oom|error|failed)\b",
+    r"\b(step\s+\d+/\d+|done\s+\d+/\d+|loading|encode|decode|calibrate|unload|oom|error|failed|quant|vram|ram|alloc|warm|mmap|spill)\b",
     re.IGNORECASE,
 )
 
@@ -660,7 +660,7 @@ class TelaServeManager:
         ps_script = (
             "$port = " + str(p) + "; "
             "$excl = " + str(excl) + "; "
-            "$pat = '127\\.0\\.0\\.1:' + $port + '(\\s|$)'; "
+            "$pat = '127\\.0\\.0\\.1:' + $port + '(?![0-9])'; "
             "$procs = @(Get-CimInstance Win32_Process -Filter \"Name='tela.exe'\" -ErrorAction SilentlyContinue); "
             "$killed = @(); "
             "foreach ($pr in $procs) { "
@@ -668,7 +668,11 @@ class TelaServeManager:
             "  $cl = [string]$pr.CommandLine; "
             "  if ($cl -notmatch '\\bserve\\b' -or $cl -notmatch $pat) { continue } "
             "  $parent = Get-Process -Id $pr.ParentProcessId -ErrorAction SilentlyContinue; "
-            "  if ($null -eq $parent) { "
+            "  $parentDead = ($null -eq $parent); "
+            "  if (-not $parentDead) { "
+            "    try { if ($parent.StartTime -gt $pr.CreationDate) { $parentDead = $true } } catch {} "
+            "  } "
+            "  if ($parentDead) { "
             "    try { Stop-Process -Id $pr.ProcessId -Force -ErrorAction Stop; $killed += [int]$pr.ProcessId } catch {} "
             "  } "
             "} "
@@ -700,6 +704,7 @@ class TelaServeManager:
         proc = self._proc
         self._proc = None
         self._sig = None
+        self._api_key = ""
         if proc is None:
             return
         try:
@@ -750,6 +755,7 @@ class TelaServeManager:
         try:
             last_status = ""
             last_progress = ""
+            poll_timeouts = 0
             while True:
                 if cancel_cb and cancel_cb():
                     try:
@@ -757,7 +763,16 @@ class TelaServeManager:
                     except Exception:
                         pass
                     raise RuntimeError("任务已取消")
-                st_resp = self._session.get(f"{self.base_url}/v1/videos/{job_id}", headers=self._headers(), timeout=15)
+                try:
+                    st_resp = self._session.get(f"{self.base_url}/v1/videos/{job_id}", headers=self._headers(), timeout=15)
+                    poll_timeouts = 0
+                except requests.exceptions.Timeout:
+                    poll_timeouts += 1
+                    if poll_timeouts > 2:
+                        raise
+                    logger(f"  [tela serve] 状态轮询超时，第 {poll_timeouts}/2 次重试...")
+                    time.sleep(max(0.5, float(poll_interval)))
+                    continue
                 if st_resp.status_code != 200:
                     raise RuntimeError(f"查询任务状态失败 (HTTP {st_resp.status_code}): {st_resp.text[:200]}")
                 st_data = st_resp.json()

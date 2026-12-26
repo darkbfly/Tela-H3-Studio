@@ -412,6 +412,9 @@ class TelaServeTests(unittest.TestCase):
         self.assertEqual(len(seen_keys), 1)
         self.assertNotEqual(seen_keys[0], "stale-fixed-key-should-not-be-reused")
         self.assertEqual(mgr._api_key, seen_keys[0])
+        mgr.stop()
+        self.assertEqual(mgr._api_key, "")
+        self.assertFalse(mgr._is_proc_alive())
 
 
 if __name__ == "__main__":

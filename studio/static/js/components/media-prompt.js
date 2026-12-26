@@ -255,10 +255,11 @@ async function uploadDroppedImageUrlToTarget(target, rawUrl) {
     const blob = await resp.blob();
     const mime = (blob.type || '').toLowerCase();
     const isImgMime = mime.startsWith('image/');
-    const pathPart = (() => {
+    const isInlineUrl = /^(data:|blob:)/i.test(url);
+    const pathPart = isInlineUrl ? '' : (() => {
       try { return new URL(url, window.location.href).pathname || ''; } catch { return ''; }
     })();
-    const rawName = decodeURIComponent((pathPart.split('/').pop() || '').trim());
+    const rawName = pathPart ? decodeURIComponent((pathPart.split('/').pop() || '').trim()) : '';
     const hasImgExt = /\.(png|jpe?g|webp|bmp|gif|tiff?|avif)$/i.test(rawName);
     if (!isImgMime && !hasImgExt) {
       toast('拖入的链接不是有效图片');
