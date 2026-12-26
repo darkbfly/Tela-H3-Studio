@@ -346,11 +346,25 @@
 
   // ---------------- Detail Panel & Multi-Variant Tabs ----------------
 
+  function openDetailModal(item) {
+    if (!item) return;
+    state.activeVariantId = null;
+    state.detailDirty = { custom: false, opt: false, en: false, zh: false };
+    renderDetail(item, false);
+    const modal = $("detailModal");
+    if (modal) modal.classList.remove("hidden");
+    renderGrid();
+  }
+
+  function closeDetailModal() {
+    const modal = $("detailModal");
+    if (modal) modal.classList.add("hidden");
+  }
+
   function clearDetail() {
     state.activeFilename = null;
     state.activeVariantId = null;
-    $("detailEmpty").classList.remove("hidden");
-    $("detailContent").classList.add("hidden");
+    closeDetailModal();
   }
 
   function getActiveVariant(item) {
@@ -391,8 +405,8 @@
   function renderDetail(item, fromPoll = false) {
     const isSame = state.activeFilename === item.filename;
     state.activeFilename = item.filename;
-    $("detailEmpty").classList.add("hidden");
-    $("detailContent").classList.remove("hidden");
+    const content = $("detailContent");
+    if (content) content.classList.remove("hidden");
 
     $("detailFilename").textContent = item.filename;
     $("detailFilename").title = item.image_path;
@@ -800,13 +814,31 @@
       if (!card) return;
       const fname = card.dataset.file;
       const item = state.items.find((i) => i.filename === fname);
-      if (item) {
-        state.activeVariantId = null;
-        state.detailDirty = { custom: false, opt: false, en: false, zh: false };
-        renderDetail(item, false);
-        renderGrid();
-      }
+      if (item) openDetailModal(item);
     });
+
+    const closeBtn = $("btnCloseDetail");
+    if (closeBtn) closeBtn.addEventListener("click", closeDetailModal);
+    const detailModalEl = $("detailModal");
+    if (detailModalEl) {
+      detailModalEl.addEventListener("click", (e) => {
+        if (e.target === detailModalEl) closeDetailModal();
+      });
+    }
+    const switchAdjacentItem = (step) => {
+      if (!state.items.length) return;
+      const curIdx = state.items.findIndex((i) => i.filename === state.activeFilename);
+      const nextIdx = curIdx === -1 ? 0 : (curIdx + step + state.items.length) % state.items.length;
+      const nextItem = state.items[nextIdx];
+      if (!nextItem) return;
+      openDetailModal(nextItem);
+      const cardEl = document.querySelector(`.img-card[data-file="${CSS.escape(nextItem.filename)}"]`);
+      if (cardEl) cardEl.scrollIntoView({ block: "nearest" });
+    };
+    const prevBtn = $("btnPrevImg");
+    if (prevBtn) prevBtn.addEventListener("click", () => switchAdjacentItem(-1));
+    const nextBtn = $("btnNextImg");
+    if (nextBtn) nextBtn.addEventListener("click", () => switchAdjacentItem(1));
 
     $("btnSelectVisible").addEventListener("click", () => {
       state.items.forEach((i) => state.selectedSet.add(i.filename));
@@ -879,8 +911,13 @@
     // Keyboard shortcuts for fast review: Left/Right switch image, L toggle lock, Esc close modals
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
-        $("lightbox").classList.add("hidden");
-        $("settingsModal").classList.add("hidden");
+        if (!$("lightbox").classList.contains("hidden")) {
+          $("lightbox").classList.add("hidden");
+        } else if ($("detailModal") && !$("detailModal").classList.contains("hidden")) {
+          closeDetailModal();
+        } else {
+          $("settingsModal").classList.add("hidden");
+        }
         return;
       }
       const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
@@ -889,19 +926,11 @@
       if (!state.items.length) return;
 
       if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowUp") {
+        const detailOpen = $("detailModal") && !$("detailModal").classList.contains("hidden");
+        if (!detailOpen) return;
         e.preventDefault();
-        const curIdx = state.items.findIndex((i) => i.filename === state.activeFilename);
         const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
-        let nextIdx = curIdx === -1 ? 0 : (curIdx + step + state.items.length) % state.items.length;
-        const nextItem = state.items[nextIdx];
-        if (nextItem) {
-          state.activeVariantId = null;
-          state.detailDirty = { custom: false, opt: false, en: false, zh: false };
-          renderDetail(nextItem, false);
-          renderGrid();
-          const cardEl = document.querySelector(`.img-card[data-file="${CSS.escape(nextItem.filename)}"]`);
-          if (cardEl) cardEl.scrollIntoView({ block: "nearest" });
-        }
+        switchAdjacentItem(step);
       } else if ((e.key === "l" || e.key === "L") && state.activeFilename) {
         e.preventDefault();
         $("btnToggleLock").click();

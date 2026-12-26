@@ -122,9 +122,8 @@
       <pre class="queue-logs hidden" id="queueLogs"></pre>
     </section>
 
-    <!-- Main Split Workspace -->
+    <!-- Full-Width Image List / Grid -->
     <main class="workspace">
-      <!-- Left: Thumbnail Grid -->
       <section class="grid-pane" id="gridPane">
         <div class="empty-state" id="emptyState">
           <div class="empty-icon">🖼️</div>
@@ -133,120 +132,129 @@
         </div>
         <div class="image-grid" id="imageGrid"></div>
       </section>
-
-      <!-- Right: Single-Image Refinement Panel -->
-      <aside class="detail-pane" id="detailPane">
-        <div class="detail-empty" id="detailEmpty">
-          <p>点击左侧任意图片，在这里查看原图、编写专属限定词、先用 AI 优化用户词，或切换查看/微调多条 H3 提示词。<br /><span class="hint-text">快捷键：← / → 快速切图 · L 锁定/解锁 · Esc 关闭弹窗</span></p>
-        </div>
-
-        <div class="detail-content hidden" id="detailContent">
-          <div class="detail-header">
-            <div class="detail-title-wrap">
-              <h2 id="detailFilename" title=""></h2>
-              <span class="detail-meta" id="detailMeta"></span>
-            </div>
-            <div class="detail-header-btns">
-              <button class="btn btn-sm" id="btnOpenItemFolder" title="在资源管理器中打开该图的独立输出子文件夹">📂 目录</button>
-              <button class="btn btn-sm" id="btnToggleLock" title="锁定后批量重跑将自动跳过此图（快捷键 L）">🔓 未锁定</button>
-            </div>
-          </div>
-
-          <div class="preview-box" id="previewBox" title="点击放大查看原图；可直接拖拽原图到其他窗口/应用">
-            <img id="detailPreviewImg" draggable="true" alt="preview" />
-          </div>
-
-          <div class="error-banner hidden" id="detailErrorBanner"></div>
-          <div class="warning-banner hidden" id="detailWarningBanner"></div>
-
-          <!-- Stage 0: Per-image Original Custom Constraint -->
-          <div class="panel-block">
-            <div class="block-head">
-              <label for="detailCustomPrompt">该图原始专属限定词</label>
-              <div class="head-btns" style="align-items: center;">
-                <label class="checkbox-inline checkbox-highlight" style="padding: 2px 7px;" title="系统开关：打开后保存该图专属限定词时自动调用 AI 优化，且生成 H3 时自动先优化用户词">
-                  <input type="checkbox" id="chkAutoOptimizeCustom" />
-                  <span>✨ AI 自动优化</span>
-                </label>
-                <span class="badge-subtle" id="detailModeBadge">追加到全局词</span>
-              </div>
-            </div>
-            <textarea id="detailCustomPrompt" rows="3" placeholder="例如：镜头缓慢推进，人物微微抬头微笑，风吹动发丝，背景保持静止..."></textarea>
-            <div class="block-actions">
-              <button class="btn btn-sm" id="btnSaveCustom">💾 保存限定词</button>
-              <button class="btn btn-sm btn-accent" id="btnOptimizeOnly" title="仅执行阶段 1：让 AI 看图优化/扩写用户提示词，审阅后再生成 H3">✨ 仅优化用户词</button>
-              <button class="btn btn-sm btn-primary" id="btnRegenSingle">⚡ 单张生成 H3</button>
-            </div>
-          </div>
-
-          <!-- Stage 1: AI Optimized User Prompts (Editable) -->
-          <div class="panel-block opt-block hidden" id="optPromptsBlock">
-            <div class="block-head">
-              <label>✨ AI 优化后的用户提示词（阶段 1 · 可直接手改）</label>
-              <div class="head-btns">
-                <button class="btn btn-xs" id="btnSaveOptPrompts">💾 保存优化词</button>
-                <button class="btn btn-xs btn-primary" id="btnGenFromOpt">🚀 用此优化词生成 H3</button>
-              </div>
-            </div>
-            <div id="optPromptsList" class="opt-prompts-list"></div>
-          </div>
-
-          <!-- Stage 2: Multi-Variant Result Tabs -->
-          <div class="panel-block" id="variantTabsBlock">
-            <div class="block-head">
-              <label>生成结果版本</label>
-              <span class="hint-text" id="variantCountHint">0 条</span>
-            </div>
-            <div class="variant-tabs" id="variantTabs"></div>
-          </div>
-
-          <!-- Active Variant's Used Optimized User Prompt (if any) -->
-          <div class="panel-block hidden" id="variantUsedOptBlock">
-            <div class="block-head">
-              <label>本条所用的优化用户词</label>
-            </div>
-            <div class="used-opt-box" id="variantUsedOptText"></div>
-          </div>
-
-          <!-- Iterative AI Refinement for active variant -->
-          <div class="panel-block">
-            <div class="block-head">
-              <label for="detailRefineInput">基于当前标签页提示词二次微调</label>
-              <span class="hint-text">结合原图 + 当前英文词改写</span>
-            </div>
-            <div class="refine-row">
-              <input type="text" id="detailRefineInput" class="input-text flex-1" placeholder="输入修改意见，如：镜头再慢一点、去掉背景音乐、加强风声细节..." />
-              <button class="btn btn-sm btn-accent" id="btnRefineSingle">✨ AI 微调</button>
-            </div>
-          </div>
-
-          <!-- English H3 Prompt -->
-          <div class="panel-block">
-            <div class="block-head">
-              <label for="detailPromptEn">英文 H3 提示词（保存至独立子文件夹 &lt;图片名&gt;/）</label>
-              <div class="head-btns">
-                <span class="btn btn-xs drag-handle" id="dragPromptEn" draggable="true" title="拖到 Tela 提示词输入框可直接填入文本，拖到桌面/文件夹可导出 .txt">⠿ 拖拽英文词</span>
-                <button class="btn btn-xs" id="btnCopyEn">📋 复制英文</button>
-                <button class="btn btn-xs btn-primary-ghost" id="btnSaveEn">💾 保存手改</button>
-              </div>
-            </div>
-            <textarea id="detailPromptEn" class="mono-area" rows="8" placeholder="生成后显示标准 MiniMax-H3 I2VA 英文提示词..."></textarea>
-          </div>
-
-          <!-- Chinese Translation -->
-          <div class="panel-block">
-            <div class="block-head">
-              <label for="detailPromptZh">中文对照翻译（方便审阅）</label>
-              <div class="head-btns">
-                <span class="btn btn-xs drag-handle" id="dragPromptZh" draggable="true" title="拖拽中文对照文本到其他输入框或桌面">⠿ 拖拽中文</span>
-                <button class="btn btn-xs btn-primary-ghost" id="btnSaveZh">💾 保存手改</button>
-              </div>
-            </div>
-            <textarea id="detailPromptZh" rows="6" placeholder="生成后显示中文对照翻译..."></textarea>
-          </div>
-        </div>
-      </aside>
     </main>
+  </div>
+
+  <!-- Image Detail Modal: Left = Original Image, Right = Prompts -->
+  <div class="modal-backdrop hidden detail-modal-backdrop" id="detailModal">
+    <div class="modal-dialog detail-modal-dialog" id="detailPane">
+      <div class="detail-content" id="detailContent">
+        <div class="detail-header">
+          <div class="detail-title-wrap">
+            <h2 id="detailFilename" title=""></h2>
+            <span class="detail-meta" id="detailMeta"></span>
+          </div>
+          <div class="detail-header-btns">
+            <button class="btn btn-sm" id="btnPrevImg" title="上一张（快捷键 ←）">← 上一张</button>
+            <button class="btn btn-sm" id="btnNextImg" title="下一张（快捷键 →）">下一张 →</button>
+            <button class="btn btn-sm" id="btnOpenItemFolder" title="在资源管理器中打开该图的独立输出子文件夹">📂 目录</button>
+            <button class="btn btn-sm" id="btnToggleLock" title="锁定后批量重跑将自动跳过此图（快捷键 L）">🔓 未锁定</button>
+            <button class="btn-icon detail-close-btn" id="btnCloseDetail" title="关闭（快捷键 Esc）">✕</button>
+          </div>
+        </div>
+
+        <div class="detail-modal-body">
+          <!-- Left: Original Image -->
+          <div class="detail-modal-left">
+            <div class="preview-box detail-preview-box" id="previewBox" title="点击放大查看原图；可直接拖拽原图到其他窗口/应用">
+              <img id="detailPreviewImg" draggable="true" alt="preview" />
+            </div>
+          </div>
+
+          <!-- Right: Prompts & Actions -->
+          <div class="detail-modal-right">
+            <div class="error-banner hidden" id="detailErrorBanner"></div>
+            <div class="warning-banner hidden" id="detailWarningBanner"></div>
+
+            <!-- Stage 0: Per-image Original Custom Constraint -->
+            <div class="panel-block">
+              <div class="block-head">
+                <label for="detailCustomPrompt">该图原始专属限定词</label>
+                <div class="head-btns" style="align-items: center;">
+                  <label class="checkbox-inline checkbox-highlight" style="padding: 2px 7px;" title="系统开关：打开后保存该图专属限定词时自动调用 AI 优化，且生成 H3 时自动先优化用户词">
+                    <input type="checkbox" id="chkAutoOptimizeCustom" />
+                    <span>✨ AI 自动优化</span>
+                  </label>
+                  <span class="badge-subtle" id="detailModeBadge">追加到全局词</span>
+                </div>
+              </div>
+              <textarea id="detailCustomPrompt" rows="3" placeholder="例如：镜头缓慢推进，人物微微抬头微笑，风吹动发丝，背景保持静止..."></textarea>
+              <div class="block-actions">
+                <button class="btn btn-sm" id="btnSaveCustom">💾 保存限定词</button>
+                <button class="btn btn-sm btn-accent" id="btnOptimizeOnly" title="仅执行阶段 1：让 AI 看图优化/扩写用户提示词，审阅后再生成 H3">✨ 仅优化用户词</button>
+                <button class="btn btn-sm btn-primary" id="btnRegenSingle">⚡ 单张生成 H3</button>
+              </div>
+            </div>
+
+            <!-- Stage 1: AI Optimized User Prompts (Editable) -->
+            <div class="panel-block opt-block hidden" id="optPromptsBlock">
+              <div class="block-head">
+                <label>✨ AI 优化后的用户提示词（阶段 1 · 可直接手改）</label>
+                <div class="head-btns">
+                  <button class="btn btn-xs" id="btnSaveOptPrompts">💾 保存优化词</button>
+                  <button class="btn btn-xs btn-primary" id="btnGenFromOpt">🚀 用此优化词生成 H3</button>
+                </div>
+              </div>
+              <div id="optPromptsList" class="opt-prompts-list"></div>
+            </div>
+
+            <!-- Stage 2: Multi-Variant Result Tabs -->
+            <div class="panel-block" id="variantTabsBlock">
+              <div class="block-head">
+                <label>生成结果版本</label>
+                <span class="hint-text" id="variantCountHint">0 条</span>
+              </div>
+              <div class="variant-tabs" id="variantTabs"></div>
+            </div>
+
+            <!-- Active Variant's Used Optimized User Prompt (if any) -->
+            <div class="panel-block hidden" id="variantUsedOptBlock">
+              <div class="block-head">
+                <label>本条所用的优化用户词</label>
+              </div>
+              <div class="used-opt-box" id="variantUsedOptText"></div>
+            </div>
+
+            <!-- Iterative AI Refinement for active variant -->
+            <div class="panel-block">
+              <div class="block-head">
+                <label for="detailRefineInput">基于当前标签页提示词二次微调</label>
+                <span class="hint-text">结合原图 + 当前英文词改写</span>
+              </div>
+              <div class="refine-row">
+                <input type="text" id="detailRefineInput" class="input-text flex-1" placeholder="输入修改意见，如：镜头再慢一点、去掉背景音乐、加强风声细节..." />
+                <button class="btn btn-sm btn-accent" id="btnRefineSingle">✨ AI 微调</button>
+              </div>
+            </div>
+
+            <!-- English H3 Prompt -->
+            <div class="panel-block">
+              <div class="block-head">
+                <label for="detailPromptEn">英文 H3 提示词（保存至独立子文件夹 &lt;图片名&gt;/）</label>
+                <div class="head-btns">
+                  <span class="btn btn-xs drag-handle" id="dragPromptEn" draggable="true" title="拖到 Tela 提示词输入框可直接填入文本，拖到桌面/文件夹可导出 .txt">⠿ 拖拽英文词</span>
+                  <button class="btn btn-xs" id="btnCopyEn">📋 复制英文</button>
+                  <button class="btn btn-xs btn-primary-ghost" id="btnSaveEn">💾 保存手改</button>
+                </div>
+              </div>
+              <textarea id="detailPromptEn" class="mono-area" rows="8" placeholder="生成后显示标准 MiniMax-H3 I2VA 英文提示词..."></textarea>
+            </div>
+
+            <!-- Chinese Translation -->
+            <div class="panel-block">
+              <div class="block-head">
+                <label for="detailPromptZh">中文对照翻译（方便审阅）</label>
+                <div class="head-btns">
+                  <span class="btn btn-xs drag-handle" id="dragPromptZh" draggable="true" title="拖拽中文对照文本到其他输入框或桌面">⠿ 拖拽中文</span>
+                  <button class="btn btn-xs btn-primary-ghost" id="btnSaveZh">💾 保存手改</button>
+                </div>
+              </div>
+              <textarea id="detailPromptZh" rows="6" placeholder="生成后显示中文对照翻译..."></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Settings & Prompt Library Modal -->
