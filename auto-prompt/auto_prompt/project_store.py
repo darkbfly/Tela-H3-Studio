@@ -49,6 +49,7 @@ class ImageItem:
     error: str = ""
     model: str = ""
     elapsed_sec: float = 0.0
+    generated_at: str = ""
     updated_at: str = ""
     output_folder: str = ""
 
@@ -180,6 +181,7 @@ class ProjectStore:
             prompt_en = str(prev.get("prompt_en", ""))
             prompt_zh = str(prev.get("prompt_zh", ""))
 
+            en_mtime_iso = ""
             if len(variants) <= 1:
                 for en_file in en_candidates:
                     if en_file.is_file():
@@ -187,6 +189,9 @@ class ProjectStore:
                             disk_en = en_file.read_text(encoding="utf-8").strip()
                             if disk_en:
                                 prompt_en = disk_en
+                                en_mtime_iso = datetime.fromtimestamp(en_file.stat().st_mtime).strftime(
+                                    "%Y-%m-%d %H:%M:%S"
+                                )
                                 break
                         except Exception:
                             pass
@@ -242,6 +247,10 @@ class ProjectStore:
             elif prompt_en and status == "pending":
                 status = "done"
 
+            generated_at = str(prev.get("generated_at", "")).strip()
+            if not generated_at and (status == "done" or prompt_en):
+                generated_at = str(prev.get("updated_at", "")).strip() or en_mtime_iso
+
             item = ImageItem(
                 filename=fname,
                 stem=stem,
@@ -258,6 +267,7 @@ class ProjectStore:
                 error=str(prev.get("error", "")),
                 model=str(prev.get("model", "")),
                 elapsed_sec=float(prev.get("elapsed_sec", 0.0) or 0.0),
+                generated_at=generated_at,
                 updated_at=str(prev.get("updated_at", "")),
                 output_folder=str(item_out_dir) if item_out_dir.is_dir() else str(prev.get("output_folder", "")),
             )
@@ -272,9 +282,18 @@ class ProjectStore:
 
         return self.get_project_summary()
 
+    def _sorted_items_locked(self) -> list[ImageItem]:
+        """Sort generated items by generated_at descending (newest first), then pending items naturally."""
+        generated = [self._items[k] for k in self._order if self._items[k].generated_at]
+        ungenerated = [self._items[k] for k in self._order if not self._items[k].generated_at]
+        generated.sort(key=lambda i: _natural_sort_key(i.filename))
+        generated.sort(key=lambda i: i.generated_at, reverse=True)
+        ungenerated.sort(key=lambda i: _natural_sort_key(i.filename))
+        return generated + ungenerated
+
     def get_project_summary(self) -> dict[str, Any]:
         with self._lock:
-            items = [self._items[k] for k in self._order]
+            items = self._sorted_items_locked()
             counts = {
                 "total": len(items),
                 "pending": sum(1 for i in items if i.status == "pending"),
@@ -296,8 +315,7 @@ class ProjectStore:
         q = (query or "").strip().lower()
         with self._lock:
             out: list[dict[str, Any]] = []
-            for fname in self._order:
-                item = self._items[fname]
+            for item in self._sorted_items_locked():
                 if st == "locked" and not item.locked:
                     continue
                 elif st == "unlocked" and item.locked:
@@ -502,7 +520,9 @@ class ProjectStore:
             item.error = ""
             item.model = last_model or item.model
             item.elapsed_sec = round(total_elapsed, 2)
-            item.updated_at = _now_iso()
+            now_ts = _now_iso()
+            item.generated_at = now_ts
+            item.updated_at = now_ts
             self._write_item_bundle_locked(item)
             self._sync_summary_files_locked()
             return ImageItem(**item.to_dict())
@@ -703,6 +723,7 @@ class ProjectStore:
             "prompt_zh",
             "model",
             "elapsed_sec",
+            "generated_at",
             "updated_at",
             "error",
             "warnings",

@@ -504,6 +504,30 @@ class TestWebAppEndToEnd(unittest.TestCase):
         self.assertTrue(moved_img.is_file())
         self.assertFalse((out_dir / "_h3_prompts").exists())
 
+    def test_sort_by_generated_time_desc(self) -> None:
+        self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
+        self.client.put(
+            "/api/config",
+            json={
+                "optimize_user_prompt": False,
+                "auto_optimize_custom_prompt": False,
+                "variants_per_prompt": 1,
+                "selected_system_prompts": ["01_H3标准电影_I2VA.md"],
+            },
+        )
+        # Generate shot_1.png first, then shot_10.webp later -> shot_10.webp should appear first
+        self.client.post("/api/queue/single", json={"filename": "shot_1.png", "action": "generate"})
+        self._wait_queue_idle()
+        # Set an earlier timestamp on shot_1.png deterministically to avoid 1-second clock ties
+        with self.proj_store._lock:
+            self.proj_store._items["shot_1.png"].generated_at = "2026-01-01 10:00:00"
+
+        self.client.post("/api/queue/single", json={"filename": "shot_10.webp", "action": "generate"})
+        self._wait_queue_idle()
+
+        items = self.client.get("/api/items").json()["items"]
+        self.assertEqual([i["filename"] for i in items], ["shot_10.webp", "shot_1.png", "shot_2.jpg"])
+
 
 if __name__ == "__main__":
     unittest.main()
