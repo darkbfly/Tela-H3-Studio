@@ -362,12 +362,160 @@ export async function uploadFilesToTarget(target, fileList) {
   }
 }
 
+export function getActivePromptTextarea() {
+  const expand = document.getElementById('promptExpandTextarea');
+  const expandMask = expand?.closest?.('.mask');
+  if (expand && (!expandMask || !expandMask.classList.contains('hidden'))) return expand;
+  const isPro = store.mode === 'pro';
+  const task = store.task || 'video';
+  if (task === 'image') return document.getElementById(isPro ? 'pImgPrompt' : 'bImgPrompt');
+  if (task === 'swap') return document.getElementById(isPro ? 'pSwapCustomPrompt' : 'bSwapEditPrompt');
+  return document.getElementById(isPro ? 'pVidPrompt' : 'bVidPrompt');
+}
+
+function resolveAutoMediaTarget(kind, count = 1) {
+  const task = store.task || 'video';
+  if (kind === 'json') {
+    const inp = document.getElementById('comfyJsonInput');
+    const mask = inp?.closest?.('.mask');
+    if (inp && (!mask || !mask.classList.contains('hidden'))) return 'comfyJson';
+    return '';
+  }
+  if (kind === 'image') {
+    if (task === 'image') return 'imgRef';
+    if (task === 'swap') return state.swap.rolePath ? 'swapExtra' : 'swapRole';
+    if (task === 'upscale') return 'upscaleInput';
+    const sub = state.video.submode || 'standard';
+    if (sub === 'multiref') return 'vidMulti';
+    if (sub === 'fl2va') return state.video.firstPath ? 'vidLast' : 'vidFirst';
+    if (sub === 'shots') return 'shotsGlobalRef';
+    if (sub === 'inpaint') return state.video.reframeMode === 'replace' ? 'reframeRef' : 'vidMask';
+    if (sub === 'standard' && count > 1) {
+      invokeAction('setVidSubmode', 'multiref');
+      return 'vidMulti';
+    }
+    return 'vidSingle';
+  }
+  if (kind === 'video') {
+    if (task === 'swap') return 'swapVid';
+    if (task === 'upscale') return 'upscaleInput';
+    const sub = state.video.submode || 'standard';
+    if (sub === 'extend') return 'vidExtend';
+    if (sub === 'dub') return 'vidDub';
+    if (sub === 'inpaint') return 'vidCanvas';
+    if (sub === 'multiref') return 'vidMulti';
+    return '';
+  }
+  if (kind === 'audio') {
+    const sub = state.video.submode || 'standard';
+    if (sub === 'multiref') return 'vidMulti';
+    if (sub === 'shots') return 'shotsGlobalAudio';
+    return 'vidAudio';
+  }
+  return '';
+}
+
+function ensureGlobalDropOverlay() {
+  let el = document.getElementById('globalDropOverlay');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'globalDropOverlay';
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = '<div class="gdo-box"><div class="gdo-title">松开即可自动导入</div><div class="gdo-sub">图片 / 音视频 → 参考素材 · .txt / .md → 提示词</div></div>';
+  document.body.appendChild(el);
+  return el;
+}
+
+async function handleAutoDroppedFiles(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  const textFiles = [];
+  const imgFiles = [];
+  const vidFiles = [];
+  const audFiles = [];
+  const jsonFiles = [];
+  const otherFiles = [];
+  for (const f of list) {
+    const k = classifyDroppedFile(f);
+    if (k === 'text') textFiles.push(f);
+    else if (k === 'image') imgFiles.push(f);
+    else if (k === 'video') vidFiles.push(f);
+    else if (k === 'audio') audFiles.push(f);
+    else if (k === 'json') jsonFiles.push(f);
+    else otherFiles.push(f);
+  }
+  let handled = false;
+  if (textFiles.length) {
+    const ta = getActivePromptTextarea();
+    if (ta) {
+      try {
+        const txt = await textFiles[0].text();
+        applyPromptTextToTextarea(ta, txt, { sourceName: textFiles[0].name, mode: 'replace' });
+        handled = true;
+      } catch (err) {
+        toast(`读取提示词文件失败：${err?.message || err}`);
+      }
+    } else {
+      toast('当前页面没有可填入的提示词框');
+    }
+  }
+  if (imgFiles.length) {
+    if ((store.task || 'video') === 'video' && state.video.submode === 'fl2va' && imgFiles.length >= 2) {
+      await uploadFilesToTarget('vidFirst', [imgFiles[0]]);
+      await uploadFilesToTarget('vidLast', [imgFiles[1]]);
+    } else {
+      const target = resolveAutoMediaTarget('image', imgFiles.length);
+      if (target) {
+        await uploadFilesToTarget(target, imgFiles);
+        if (target === 'vidMulti' && (store.task || 'video') === 'video' && imgFiles.length > 1) {
+          toast(`已自动导入 ${imgFiles.length} 张参考图`);
+        }
+      }
+    }
+    handled = true;
+  }
+  if (vidFiles.length) {
+    const target = resolveAutoMediaTarget('video', vidFiles.length);
+    if (target) {
+      await uploadFilesToTarget(target, vidFiles);
+      handled = true;
+    } else {
+      toast('当前模式不支持直接拖入视频，请切换到多图锁脸 / 视频续写 / 无损配音 / 局部重绘');
+    }
+  }
+  if (audFiles.length) {
+    const target = resolveAutoMediaTarget('audio', audFiles.length);
+    if (target) {
+      await uploadFilesToTarget(target, audFiles);
+      handled = true;
+    }
+  }
+  if (jsonFiles.length) {
+    const target = resolveAutoMediaTarget('json', 1);
+    if (target) {
+      await uploadFilesToTarget(target, jsonFiles);
+      handled = true;
+    } else {
+      toast('请先打开 ComfyUI 导入框后再拖入 .json 文件');
+    }
+  }
+  if (!handled && otherFiles.length) {
+    toast('不支持该文件类型，请拖入图片、音视频或 .txt / .md 提示词文件');
+  }
+}
+
 export function bindDropZones() {
   if (window._dropZonesBound) return;
   window._dropZonesBound = true;
   let activeDrop = null;
+  let overlay = null;
+  const setOverlay = (show) => {
+    if (!overlay && show) overlay = ensureGlobalDropOverlay();
+    if (overlay) overlay.classList.toggle('show', !!show);
+  };
   const clearDrop = () => {
     if (activeDrop) { activeDrop.classList.remove('dragover', 'drag-over'); activeDrop = null; }
+    setOverlay(false);
   };
   const findPromptDropTarget = (node, { includeCard = false } = {}) => {
     const el = (node && (node.nodeType === 1 || typeof node.closest === 'function')) ? node : node?.parentElement;
@@ -436,25 +584,47 @@ export function bindDropZones() {
     if (hasFiles(dt)) {
       e.preventDefault();
       const hit = findPromptDropTarget(e.target, { includeCard: true }) || findDropTarget(e.target);
-      if (activeDrop && activeDrop !== hit?.drop) clearDrop();
-      if (hit) { activeDrop = hit.drop; activeDrop.classList.add(hit.cls); }
+      if (activeDrop && activeDrop !== hit?.drop) {
+        activeDrop.classList.remove('dragover', 'drag-over');
+        activeDrop = null;
+      }
+      if (hit) {
+        activeDrop = hit.drop;
+        activeDrop.classList.add(hit.cls);
+        setOverlay(false);
+      } else {
+        setOverlay(true);
+      }
       return;
     }
     if (!activeRefDrag) {
       const pHit = findPromptDropTarget(e.target);
       if (pHit && hasDroppedText(dt)) {
         if (e.target !== pHit.ta) e.preventDefault();
-        if (activeDrop && activeDrop !== pHit.drop) clearDrop();
+        if (activeDrop && activeDrop !== pHit.drop) {
+          activeDrop.classList.remove('dragover', 'drag-over');
+          activeDrop = null;
+        }
         activeDrop = pHit.drop;
         activeDrop.classList.add(pHit.cls);
+        setOverlay(false);
         return;
       }
       const mHit = findDropTarget(e.target);
       if (mHit && hasDroppedUrlOrHtml(dt)) {
         e.preventDefault();
-        if (activeDrop && activeDrop !== mHit.drop) clearDrop();
+        if (activeDrop && activeDrop !== mHit.drop) {
+          activeDrop.classList.remove('dragover', 'drag-over');
+          activeDrop = null;
+        }
         activeDrop = mHit.drop;
         activeDrop.classList.add(mHit.cls);
+        setOverlay(false);
+        return;
+      }
+      if (hasDroppedUrlOrHtml(dt)) {
+        e.preventDefault();
+        setOverlay(true);
       }
     }
   });
@@ -462,14 +632,18 @@ export function bindDropZones() {
     const dt = e.dataTransfer;
     if (hasFiles(dt)) {
       e.preventDefault();
+      dt.dropEffect = 'copy';
       const hit = findPromptDropTarget(e.target, { includeCard: true }) || findDropTarget(e.target);
-      if (activeDrop && activeDrop !== hit?.drop) clearDrop();
+      if (activeDrop && activeDrop !== hit?.drop) {
+        activeDrop.classList.remove('dragover', 'drag-over');
+        activeDrop = null;
+      }
       if (hit) {
-        dt.dropEffect = 'copy';
         activeDrop = hit.drop;
         activeDrop.classList.add(hit.cls);
+        setOverlay(false);
       } else {
-        dt.dropEffect = 'none';
+        setOverlay(true);
       }
       return;
     }
@@ -478,24 +652,41 @@ export function bindDropZones() {
       if (pHit && hasDroppedText(dt)) {
         if (e.target !== pHit.ta) e.preventDefault();
         dt.dropEffect = 'copy';
-        if (activeDrop && activeDrop !== pHit.drop) clearDrop();
+        if (activeDrop && activeDrop !== pHit.drop) {
+          activeDrop.classList.remove('dragover', 'drag-over');
+          activeDrop = null;
+        }
         activeDrop = pHit.drop;
         activeDrop.classList.add(pHit.cls);
+        setOverlay(false);
         return;
       }
       const mHit = findDropTarget(e.target);
       if (mHit && hasDroppedUrlOrHtml(dt)) {
         e.preventDefault();
         dt.dropEffect = 'copy';
-        if (activeDrop && activeDrop !== mHit.drop) clearDrop();
+        if (activeDrop && activeDrop !== mHit.drop) {
+          activeDrop.classList.remove('dragover', 'drag-over');
+          activeDrop = null;
+        }
         activeDrop = mHit.drop;
         activeDrop.classList.add(mHit.cls);
+        setOverlay(false);
+        return;
+      }
+      if (hasDroppedUrlOrHtml(dt)) {
+        e.preventDefault();
+        dt.dropEffect = 'copy';
+        setOverlay(true);
       }
     }
   });
   document.addEventListener('dragleave', (e) => {
-    if (!e.relatedTarget || (activeDrop && !activeDrop.contains(e.relatedTarget))) {
+    if (!e.relatedTarget) {
       clearDrop();
+    } else if (activeDrop && !activeDrop.contains(e.relatedTarget)) {
+      activeDrop.classList.remove('dragover', 'drag-over');
+      activeDrop = null;
     }
   });
   document.addEventListener('dragend', clearDrop);
@@ -513,7 +704,8 @@ export function bindDropZones() {
       if (pHit) {
         const txtFile = files.find(f => classifyDroppedFile(f) === 'text');
         if (!txtFile) {
-          toast('提示词框仅支持拖入文本文件（.txt / .md）');
+          // Dropped image/media over prompt area -> smart fallback to auto media target
+          await handleAutoDroppedFiles(files);
           return;
         }
         try {
@@ -522,10 +714,18 @@ export function bindDropZones() {
         } catch (err) {
           toast(`读取提示词文件失败：${err?.message || err}`);
         }
+        const rest = files.filter(f => f !== txtFile);
+        if (rest.length) await handleAutoDroppedFiles(rest);
         return;
       }
-      if (!mHit) { toast('请将文件拖入虚线上传框或提示词框内'); return; }
-      uploadFilesToTarget(mHit.target, files);
+      if (mHit) {
+        const textFiles = files.filter(f => classifyDroppedFile(f) === 'text');
+        const otherFiles = files.filter(f => classifyDroppedFile(f) !== 'text');
+        if (otherFiles.length) await uploadFilesToTarget(mHit.target, otherFiles);
+        if (textFiles.length) await handleAutoDroppedFiles(textFiles);
+        return;
+      }
+      await handleAutoDroppedFiles(files);
       return;
     }
     if (!activeRefDrag) {
@@ -550,7 +750,29 @@ export function bindDropZones() {
         if (imgUrl) {
           e.preventDefault();
           e.stopPropagation();
-          uploadDroppedImageUrlToTarget(mHit.target, imgUrl);
+          await uploadDroppedImageUrlToTarget(mHit.target, imgUrl);
+        }
+        return;
+      }
+      if (hasDroppedUrlOrHtml(dt)) {
+        const imgUrl = extractDroppedImageUrl(dt);
+        if (imgUrl) {
+          e.preventDefault();
+          e.stopPropagation();
+          const target = resolveAutoMediaTarget('image', 1);
+          if (target) await uploadDroppedImageUrlToTarget(target, imgUrl);
+          return;
+        }
+        const plain = dt.getData?.('text/plain') || '';
+        const inEditable = e.target?.closest?.('input, textarea, [contenteditable="true"]');
+        if (plain.trim() && !inEditable) {
+          const ta = getActivePromptTextarea();
+          if (ta) {
+            e.preventDefault();
+            e.stopPropagation();
+            applyPromptTextToTextarea(ta, plain, { mode: 'replace' });
+            toast('已自动填入提示词');
+          }
         }
       }
     }
