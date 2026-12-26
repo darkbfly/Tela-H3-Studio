@@ -247,8 +247,19 @@ test('#06 switching workspace during preflight cancels submission instead of pos
     if (url === '/api/preview-cmd') return { ok: true, json: async () => nextPreviewPayload };
     return { ok: true, json: async () => ({ ok: true, queued: 1, tasks: [], queue: { total_queued: 1 } }) };
   };
+  // Default preflight_warn_popup=false: WARN does not block or pop up confirmation modal
+  ctx.appStatus = ctx.appStatus || {};
+  ctx.appStatus.config = { ...(ctx.appStatus.config || {}), preflight_warn_popup: false };
   ctx.setTask('video');
   ctx.modelReadiness = { ready: true, reasons: [] };
+  ctx.state.video.prompt = 'Warn prompt default';
+  await ctx.submitGeneration(false, false);
+  assert.equal(calls.filter((c) => c.url.startsWith('/api/generate/')).length, 1, 'WARN should submit directly when preflight_warn_popup is off');
+
+  // With preflight_warn_popup=true: confirmPreflightRun rejects stale token if prompt edited after warning modal opened
+  calls.length = 0;
+  toasts.length = 0;
+  ctx.appStatus.config.preflight_warn_popup = true;
   ctx.state.video.prompt = 'Warn prompt 1';
   await ctx.submitGeneration(false, false);
   // Edit prompt after modal opened (without even waiting for schedulePreview)

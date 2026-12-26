@@ -1145,6 +1145,7 @@ export function captureSettingsSnapshot() {
     llm_system_prompt_image: String(g('cfgLlmSysPromptImage')?.value || '').trim(),
     mcp_port: String(g('cfgMcpPort')?.value || ''),
     auto_check_update: g('cfgAutoCheckUpdate')?.checked !== false,
+    preflight_warn_popup: !!g('cfgPreflightWarnPopup')?.checked,
     update_mirror: String(g('cfgUpdateMirror')?.value || '').trim()
   });
 }
@@ -1210,6 +1211,8 @@ export function fillSettingsModal() {
   document.getElementById('cfgLlmStatus').textContent = '';
   const autoUpdEl = document.getElementById('cfgAutoCheckUpdate');
   if (autoUpdEl) autoUpdEl.checked = c.auto_check_update !== false;
+  const pfWarnEl = document.getElementById('cfgPreflightWarnPopup');
+  if (pfWarnEl) pfWarnEl.checked = !!c.preflight_warn_popup;
   const mirrorEl = document.getElementById('cfgUpdateMirror');
   if (mirrorEl) mirrorEl.value = c.update_mirror || '';
   const aboutVerEl = document.getElementById('aboutVerLine');
@@ -1427,6 +1430,7 @@ export async function saveSettings(opts = {}) {
       llm_system_prompt_video: String(document.getElementById('cfgLlmSysPromptVideo')?.value || '').trim(),
       llm_system_prompt_image: String(document.getElementById('cfgLlmSysPromptImage')?.value || '').trim(),
       auto_check_update: document.getElementById('cfgAutoCheckUpdate')?.checked !== false,
+      preflight_warn_popup: !!document.getElementById('cfgPreflightWarnPopup')?.checked,
       update_mirror: (document.getElementById('cfgUpdateMirror')?.value || '').trim(),
       model_download_source: normalizeModelDownloadSource(document.getElementById('cfgDownloadSource')?.value || 'auto'),
       model_download_proxy: String(document.getElementById('cfgDownloadProxy')?.value || '').trim()

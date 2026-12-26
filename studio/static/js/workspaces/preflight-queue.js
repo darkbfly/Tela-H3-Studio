@@ -1574,7 +1574,8 @@ export async function submitGeneration(skipWarningConfirm = false, queueMode = f
       return;
     }
     renderConflictsAndVram(pre);
-    if (pre.has_errors || (pre.has_warnings && !skipWarningConfirm)) {
+    const popupOnWarn = !!appStatus?.config?.preflight_warn_popup;
+    if (pre.has_errors || (pre.has_warnings && popupOnWarn && !skipWarningConfirm)) {
       _pqPendingConfirm = { ...frozen, plan: pre };
       openPreflightModal(pre, frozen.task);
       return;

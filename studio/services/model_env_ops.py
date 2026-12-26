@@ -1933,6 +1933,8 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["queue_notify_desktop"] = bool(req.queue_notify_desktop)
     if req.queue_notify_sound is not None:
         cfg["queue_notify_sound"] = bool(req.queue_notify_sound)
+    if req.preflight_warn_popup is not None:
+        cfg["preflight_warn_popup"] = bool(req.preflight_warn_popup)
     mcp_touched = False
     if req.mcp_lan_port is not None:
         port_val = int(req.mcp_lan_port)

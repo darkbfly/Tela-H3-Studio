@@ -630,6 +630,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "expert_override_default": False,
     "queue_notify_desktop": False,
     "queue_notify_sound": True,
+    "preflight_warn_popup": False,
 }
 
 
@@ -695,6 +696,7 @@ def load_config() -> dict[str, Any]:
     cfg["expert_override_default"] = bool(cfg.get("expert_override_default", False))
     cfg["queue_notify_desktop"] = bool(cfg.get("queue_notify_desktop", False))
     cfg["queue_notify_sound"] = bool(cfg.get("queue_notify_sound", True))
+    cfg["preflight_warn_popup"] = bool(cfg.get("preflight_warn_popup", False))
     port_v = _safe_int(cfg.get("mcp_lan_port"), default_mcp_port)
     cfg["mcp_lan_port"] = port_v if 1024 <= port_v <= 65535 else default_mcp_port
     return cfg

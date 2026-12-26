@@ -240,6 +240,7 @@ class SettingsReq(MigratedModel):
     expert_override_default: bool | None = None
     queue_notify_desktop: bool | None = None
     queue_notify_sound: bool | None = None
+    preflight_warn_popup: bool | None = None
 
 
 class UpdatePrepareReq(MigratedModel):
