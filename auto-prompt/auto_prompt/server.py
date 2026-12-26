@@ -24,6 +24,7 @@ from .config import APP_ROOT, ConfigStore
 from .project_store import ProjectStore
 from .queue_manager import QueueManager
 from .strata_client import StrataClient, StrataError
+from .tela_client import TelaClient, TelaClientError
 
 
 STATIC_DIR = APP_ROOT / "static"
@@ -75,6 +76,16 @@ class PickFolderRequest(BaseModel):
     initial_dir: str = ""
 
 
+class SendToTelaRequest(BaseModel):
+    filename: str
+    variant_id: str = ""
+    prompt_en: str = ""
+    mode: str = ""
+    recipe_id: str | None = None
+    aspect: str = ""
+    seconds: float | None = None
+
+
 def _pick_folder_windows(initial_dir: str = "") -> str:
     """Open native Windows FolderBrowserDialog and return selected path (or empty string)."""
     if os.name != "nt":
@@ -106,10 +117,12 @@ def create_app(
     config_store: ConfigStore | None = None,
     project_store: ProjectStore | None = None,
     strata_client: StrataClient | None = None,
+    tela_client: TelaClient | None = None,
 ) -> FastAPI:
     cfg_store = config_store or ConfigStore()
     proj_store = project_store or ProjectStore()
     strata = strata_client or StrataClient()
+    tela = tela_client or TelaClient()
     queue_mgr = QueueManager(
         config_store=cfg_store,
         project_store=proj_store,
@@ -134,6 +147,7 @@ def create_app(
     app.state.config_store = cfg_store
     app.state.project_store = proj_store
     app.state.strata_client = strata
+    app.state.tela_client = tela
     app.state.queue_manager = queue_mgr
 
     @app.get("/")
@@ -512,6 +526,70 @@ def create_app(
     @app.post("/api/queue/stop")
     def queue_stop() -> dict[str, Any]:
         return queue_mgr.stop()
+
+    # ---------------- Tela-H3-Studio Integration ----------------
+
+    @app.get("/api/tela/status")
+    def tela_status(base_url: str = Query("")) -> dict[str, Any]:
+        cfg = cfg_store.load()
+        return tela.check_status(base_url.strip() or cfg.tela_base_url)
+
+    @app.get("/api/tela/recipes")
+    def tela_recipes(base_url: str = Query("")) -> dict[str, Any]:
+        cfg = cfg_store.load()
+        target = base_url.strip() or cfg.tela_base_url
+        try:
+            recipes = tela.list_recipes(target)
+        except TelaClientError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "base_url": target.rstrip("/"),
+            "recipes": [{k: v for k, v in r.items() if k != "params"} for r in recipes],
+        }
+
+    @app.post("/api/tela/send")
+    def tela_send(body: SendToTelaRequest) -> dict[str, Any]:
+        if not proj_store.is_loaded():
+            raise HTTPException(status_code=400, detail="请先加载图片文件夹")
+        item = proj_store.get_item(body.filename)
+        if not item:
+            raise HTTPException(status_code=404, detail=f"未找到图片: {body.filename}")
+        img_path = proj_store.get_image_path(body.filename)
+        if not img_path or not img_path.is_file():
+            raise HTTPException(status_code=404, detail=f"找不到图片文件: {body.filename}")
+
+        prompt_en = (body.prompt_en or "").strip()
+        if not prompt_en:
+            target_variant = None
+            if body.variant_id and item.variants:
+                for v in item.variants:
+                    if v.get("variant_id") == body.variant_id:
+                        target_variant = v
+                        break
+            if target_variant is None and item.variants:
+                target_variant = item.variants[0]
+            if target_variant:
+                prompt_en = str(target_variant.get("prompt_en") or "").strip()
+            else:
+                prompt_en = (item.prompt_en or "").strip()
+
+        if not prompt_en:
+            raise HTTPException(status_code=400, detail="英文 H3 提示词为空，请先生成或填写提示词后再发送")
+
+        cfg = cfg_store.load()
+        try:
+            return tela.send_prompt_and_image(
+                cfg,
+                img_path,
+                prompt_en,
+                mode=body.mode,
+                recipe_id=body.recipe_id,
+                aspect=body.aspect,
+                seconds=body.seconds,
+            )
+        except TelaClientError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

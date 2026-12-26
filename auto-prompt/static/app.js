@@ -611,6 +611,51 @@
     }
   }
 
+  function renderTelaRecipeOptions(recipes, selectedId = "") {
+    const sel = $("cfgTelaRecipe");
+    if (!sel) return;
+    const list = Array.isArray(recipes) ? recipes : [];
+    const opts = ['<option value="">默认（不套用配方）</option>'];
+    const found = new Set([""]);
+    for (const r of list) {
+      const id = String(r.id || "").trim();
+      if (!id || found.has(id)) continue;
+      found.add(id);
+      const badge = r.badge ? ` [${r.badge}]` : "";
+      opts.push(`<option value="${escapeHtml(id)}">${escapeHtml(r.name || id)}${escapeHtml(badge)}</option>`);
+    }
+    if (selectedId && !found.has(selectedId)) {
+      opts.push(`<option value="${escapeHtml(selectedId)}">${escapeHtml(selectedId)} (已保存ID)</option>`);
+    }
+    sel.innerHTML = opts.join("");
+    sel.value = selectedId || "";
+  }
+
+  async function refreshTelaRecipes(baseUrlOverride = "", silent = false) {
+    const hint = $("cfgTelaStatusHint");
+    const targetUrl = (baseUrlOverride || $("cfgTelaUrl")?.value || state.config?.tela_base_url || "").trim();
+    const selectedId = $("cfgTelaRecipe")?.value ?? state.config?.tela_recipe_id ?? "";
+    if (hint) hint.textContent = "检测中...";
+    try {
+      const q = targetUrl ? `?base_url=${encodeURIComponent(targetUrl)}` : "";
+      const res = await api(`/api/tela/status${q}`);
+      if (res.online) {
+        state.telaRecipes = res.recipes || [];
+        renderTelaRecipeOptions(state.telaRecipes, selectedId);
+        if (hint) hint.textContent = `已连接 (${state.telaRecipes.length} 个配方)`;
+        if (!silent) toast(`已连接 Tela Studio，读取到 ${state.telaRecipes.length} 个配方`);
+      } else {
+        renderTelaRecipeOptions(state.telaRecipes || [], selectedId);
+        if (hint) hint.textContent = "未连接";
+        if (!silent) toast(res.error || "未能连接到 Tela Studio", "err");
+      }
+    } catch (err) {
+      renderTelaRecipeOptions(state.telaRecipes || [], selectedId);
+      if (hint) hint.textContent = "检测失败";
+      if (!silent) toast(`检测 Tela 失败: ${err.message}`, "err");
+    }
+  }
+
   async function openSettingsModal() {
     await loadConfigAndPrompts();
     const cfg = state.config;
@@ -626,9 +671,16 @@
     $("cfgAutoRetry").checked = cfg.auto_retry_on_format_warning !== false;
     $("cfgAutoOptimizeCustom").checked = Boolean(cfg.auto_optimize_custom_prompt);
 
+    $("cfgTelaUrl").value = cfg.tela_base_url || "http://127.0.0.1:17860";
+    $("cfgTelaMode").value = cfg.tela_target_mode || "video_fl2va";
+    $("cfgTelaAspect").value = cfg.tela_aspect || "16:9";
+    $("cfgTelaSeconds").value = cfg.tela_seconds ?? 5;
+    renderTelaRecipeOptions(state.telaRecipes || [], cfg.tela_recipe_id || "");
+
     syncModalPromptSelect((cfg.selected_system_prompts || [])[0] || "");
     $("cfgOptimizerPrompt").value = state.optimizerPrompt || "";
     $("settingsModal").classList.remove("hidden");
+    refreshTelaRecipes(cfg.tela_base_url || "", true);
   }
 
   async function saveSettingsModal() {
@@ -645,6 +697,11 @@
         auto_stop_strata_after_batch: $("cfgAutoStop").checked,
         auto_retry_on_format_warning: $("cfgAutoRetry").checked,
         auto_optimize_custom_prompt: $("cfgAutoOptimizeCustom").checked,
+        tela_base_url: $("cfgTelaUrl").value.trim() || "http://127.0.0.1:17860",
+        tela_target_mode: $("cfgTelaMode").value || "video_fl2va",
+        tela_recipe_id: $("cfgTelaRecipe").value || "",
+        tela_aspect: $("cfgTelaAspect").value || "16:9",
+        tela_seconds: Number($("cfgTelaSeconds").value) || 5,
       };
       await api("/api/config", { method: "PUT", body: JSON.stringify(patch) });
 
@@ -1098,6 +1155,47 @@
         await refreshQueueStatus();
       } catch (err) {
         toast(err.message, "err");
+      }
+    });
+
+    $("btnTelaRefreshRecipes")?.addEventListener("click", () => {
+      refreshTelaRecipes($("cfgTelaUrl").value.trim(), false);
+    });
+
+    $("btnSendToTela").addEventListener("click", async () => {
+      if (!state.activeFilename) return;
+      const promptText = $("detailPromptEn").value.trim();
+      if (!promptText) {
+        toast("当前没有可发送的英文 H3 提示词", "err");
+        return;
+      }
+      const btn = $("btnSendToTela");
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "发送中...";
+      try {
+        const res = await api("/api/tela/send", {
+          method: "POST",
+          body: JSON.stringify({
+            filename: state.activeFilename,
+            variant_id: state.activeVariantId || "",
+            prompt_en: promptText,
+          }),
+        });
+        const targetDesc = res.recipe_name
+          ? `配方「${res.recipe_name}」`
+          : res.mode === "image"
+            ? "H3-Image 生图"
+            : res.mode === "video_multiref"
+              ? "视频多参参考"
+              : "视频首帧 (fl2va)";
+        const taskNote = res.task_ids && res.task_ids.length ? ` · 任务 ${res.task_ids[0].slice(0, 8)}` : "";
+        toast(`已发送到 Tela H3（${targetDesc}${taskNote}）`);
+      } catch (err) {
+        toast(`发送失败: ${err.message}`, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
       }
     });
 

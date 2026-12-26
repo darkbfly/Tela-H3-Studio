@@ -65,6 +65,11 @@ class AppConfig:
     custom_output_dir: str = ""
     server_host: str = "127.0.0.1"
     server_port: int = 17890
+    tela_base_url: str = "http://127.0.0.1:17860"
+    tela_target_mode: str = "video_fl2va"  # "video_fl2va" | "video_multiref" | "image"
+    tela_recipe_id: str = ""
+    tela_aspect: str = "16:9"
+    tela_seconds: float = 5.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -84,6 +89,9 @@ def _coerce_config(raw: dict[str, Any]) -> AppConfig:
             continue
         if key == "custom_prompt_mode":
             data[key] = "override" if str(val).strip().lower() == "override" else "append"
+        elif key == "tela_target_mode":
+            mode = str(val).strip().lower()
+            data[key] = mode if mode in ("video_fl2va", "video_multiref", "image") else "video_fl2va"
         elif key == "recent_dirs":
             if isinstance(val, list):
                 data[key] = [str(x).strip() for x in val if str(x).strip()][:12]
@@ -106,6 +114,9 @@ def _coerce_config(raw: dict[str, Any]) -> AppConfig:
         else:
             data[key] = str(val) if val is not None else ""
     data["strata_base_url"] = data["strata_base_url"].strip().rstrip("/") or defaults.strata_base_url
+    data["tela_base_url"] = data["tela_base_url"].strip().rstrip("/") or defaults.tela_base_url
+    data["tela_aspect"] = data["tela_aspect"].strip() or "16:9"
+    data["tela_seconds"] = max(1.0, min(60.0, float(data["tela_seconds"])))
     data["max_image_side"] = max(256, min(4096, data["max_image_side"]))
     data["jpeg_quality"] = max(50, min(100, data["jpeg_quality"]))
     data["temperature"] = max(0.0, min(2.0, data["temperature"]))

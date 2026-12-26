@@ -529,5 +529,171 @@ class TestWebAppEndToEnd(unittest.TestCase):
         self.assertEqual([i["filename"] for i in items], ["shot_10.webp", "shot_1.png", "shot_2.jpg"])
 
 
+class TelaIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from auto_prompt.tela_client import build_generation_payload
+
+        self.build_generation_payload = build_generation_payload
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.img_dir = self.root / "images"
+        self.img_dir.mkdir()
+        Image.new("RGB", (64, 64), (120, 80, 40)).save(self.img_dir / "shot_1.png")
+
+        self.cfg_store = ConfigStore(
+            config_path=self.root / "config.json",
+            prompts_dir=self.root / "prompts",
+        )
+        self.proj_store = ProjectStore()
+
+        class FakeTelaClient:
+            def __init__(self) -> None:
+                self.calls: list[dict[str, object]] = []
+
+            def check_status(self, base_url: str, *, timeout: float = 3.0) -> dict[str, object]:
+                return {
+                    "online": True,
+                    "base_url": base_url.rstrip("/"),
+                    "recipes": [{"id": "rec_h3_cinema", "name": "H3 电影配方", "badge": "自定义"}],
+                    "error": "",
+                }
+
+            def list_recipes(self, base_url: str, *, timeout: float = 5.0) -> list[dict[str, object]]:
+                return [
+                    {
+                        "id": "rec_h3_cinema",
+                        "name": "H3 电影配方",
+                        "badge": "自定义",
+                        "source": "user",
+                        "target_task": "video",
+                        "params": {"steps": 12, "cfg": 1.0},
+                    }
+                ]
+
+            def send_prompt_and_image(
+                self,
+                cfg,
+                image_path: Path,
+                prompt_en: str,
+                *,
+                mode: str = "",
+                recipe_id: str | None = None,
+                aspect: str = "",
+                seconds: float | None = None,
+            ) -> dict[str, object]:
+                call = {
+                    "base_url": cfg.tela_base_url,
+                    "image_path": str(image_path),
+                    "prompt_en": prompt_en,
+                    "mode": mode or cfg.tela_target_mode,
+                    "recipe_id": cfg.tela_recipe_id if recipe_id is None else recipe_id,
+                    "aspect": aspect or cfg.tela_aspect,
+                    "seconds": cfg.tela_seconds if seconds is None else seconds,
+                }
+                self.calls.append(call)
+                return {
+                    "ok": True,
+                    "base_url": cfg.tela_base_url,
+                    "endpoint": "/api/generate/video",
+                    "mode": call["mode"],
+                    "recipe_id": call["recipe_id"],
+                    "recipe_name": "H3 电影配方" if call["recipe_id"] == "rec_h3_cinema" else "",
+                    "upload_path": "/tmp/uploads/shot_1.png",
+                    "queued": 1,
+                    "task_ids": ["task-12345678"],
+                }
+
+        self.fake_tela = FakeTelaClient()
+        self.app = create_app(
+            config_store=self.cfg_store,
+            project_store=self.proj_store,
+            tela_client=self.fake_tela,  # type: ignore[arg-type]
+        )
+        self.client = TestClient(self.app)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_build_generation_payload_modes_and_recipe_merge(self) -> None:
+        ep, p = self.build_generation_payload(
+            mode="video_fl2va",
+            uploaded_path="/out/a.png",
+            prompt_en="integrated_multimodal_description: test",
+            aspect="16:9",
+            seconds=6,
+            recipe_params={"steps": 8, "first_frame": "/old.png", "prompt": "old"},
+        )
+        self.assertEqual(ep, "/api/generate/video")
+        self.assertEqual(p["video_submode"], "fl2va")
+        self.assertEqual(p["first_frame"], "/out/a.png")
+        self.assertEqual(p["prompt"], "integrated_multimodal_description: test")
+        self.assertEqual(p["steps"], 8)
+        self.assertEqual(p["seconds"], 6.0)
+        self.assertTrue(p["keep_raw"])
+
+        ep2, p2 = self.build_generation_payload(
+            mode="video_multiref",
+            uploaded_path="/out/b.png",
+            prompt_en="hello",
+        )
+        self.assertEqual(ep2, "/api/generate/video")
+        self.assertEqual(p2["video_submode"], "multiref")
+        self.assertEqual(p2["ref_items"], ["/out/b.png"])
+
+        ep3, p3 = self.build_generation_payload(
+            mode="image",
+            uploaded_path="/out/c.png",
+            prompt_en="still frame",
+            aspect="9:16",
+        )
+        self.assertEqual(ep3, "/api/generate/image")
+        self.assertEqual(p3["ref_images"], ["/out/c.png"])
+        self.assertEqual(p3["aspect"], "9:16")
+
+    def test_tela_config_status_recipes_and_send(self) -> None:
+        self.client.put(
+            "/api/config",
+            json={
+                "tela_base_url": "http://127.0.0.1:17860/",
+                "tela_target_mode": "video_fl2va",
+                "tela_recipe_id": "rec_h3_cinema",
+                "tela_aspect": "9:16",
+                "tela_seconds": 7.5,
+            },
+        )
+        cfg = self.client.get("/api/config").json()
+        self.assertEqual(cfg["tela_base_url"], "http://127.0.0.1:17860")
+        self.assertEqual(cfg["tela_recipe_id"], "rec_h3_cinema")
+
+        st = self.client.get("/api/tela/status").json()
+        self.assertTrue(st["online"])
+        self.assertEqual(len(st["recipes"]), 1)
+
+        rec = self.client.get("/api/tela/recipes").json()
+        self.assertEqual(rec["recipes"][0]["id"], "rec_h3_cinema")
+
+        self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
+        # Empty prompt should return 400
+        bad = self.client.post("/api/tela/send", json={"filename": "shot_1.png", "prompt_en": ""})
+        self.assertEqual(bad.status_code, 400)
+
+        ok = self.client.post(
+            "/api/tela/send",
+            json={
+                "filename": "shot_1.png",
+                "prompt_en": "integrated_multimodal_description: slow dolly in",
+            },
+        )
+        self.assertEqual(ok.status_code, 200)
+        data = ok.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["recipe_name"], "H3 电影配方")
+        self.assertEqual(data["task_ids"], ["task-12345678"])
+        self.assertEqual(len(self.fake_tela.calls), 1)
+        self.assertEqual(self.fake_tela.calls[0]["prompt_en"], "integrated_multimodal_description: slow dolly in")
+        self.assertEqual(self.fake_tela.calls[0]["recipe_id"], "rec_h3_cinema")
+        self.assertEqual(self.fake_tela.calls[0]["aspect"], "9:16")
+
+
 if __name__ == "__main__":
     unittest.main()

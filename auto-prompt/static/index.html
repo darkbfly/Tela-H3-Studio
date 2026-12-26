@@ -233,6 +233,7 @@
                 <label for="detailPromptEn">英文 H3 提示词（保存至独立子文件夹 &lt;图片名&gt;/）</label>
                 <div class="head-btns">
                   <span class="btn btn-xs drag-handle" id="dragPromptEn" draggable="true" title="拖到 Tela 提示词输入框可直接填入文本，拖到桌面/文件夹可导出 .txt">⠿ 拖拽英文词</span>
+                  <button class="btn btn-xs btn-primary" id="btnSendToTela" title="将当前原图与英文 H3 提示词发送到 Tela-H3-Studio 指定工作流/配方">🚀 发送到 H3</button>
                   <button class="btn btn-xs" id="btnCopyEn">📋 复制英文</button>
                   <button class="btn btn-xs btn-primary-ghost" id="btnSaveEn">💾 保存手改</button>
                 </div>
@@ -314,6 +315,54 @@
           </div>
         </div>
 
+        <div class="panel-block" style="margin-top: 10px;">
+          <div class="block-head">
+            <label>🚀 Tela-H3-Studio 联动发送（指定 H3 工作流 / 配方）</label>
+            <div class="head-btns" style="align-items: center;">
+              <span class="hint-text" id="cfgTelaStatusHint">未检测</span>
+              <button type="button" class="btn btn-xs" id="btnTelaRefreshRecipes">检测并刷新配方</button>
+            </div>
+          </div>
+          <div class="settings-grid">
+            <div class="form-group">
+              <label for="cfgTelaUrl">Tela Studio 地址</label>
+              <input type="text" id="cfgTelaUrl" class="input-text" placeholder="http://127.0.0.1:17860" />
+            </div>
+            <div class="form-group">
+              <label for="cfgTelaMode">目标工作流模式</label>
+              <select id="cfgTelaMode" class="input-select">
+                <option value="video_fl2va">视频 · 首帧图生视频 (I2VA / fl2va)</option>
+                <option value="video_multiref">视频 · 多参参考 (multiref)</option>
+                <option value="image">生图 · H3-Image (参考图)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="cfgTelaRecipe">指定配方 / 预设（可选）</label>
+              <select id="cfgTelaRecipe" class="input-select">
+                <option value="">默认（不套用配方）</option>
+              </select>
+            </div>
+            <div class="form-group" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+              <div>
+                <label for="cfgTelaAspect">画幅比例</label>
+                <select id="cfgTelaAspect" class="input-select">
+                  <option value="16:9">16:9</option>
+                  <option value="9:16">9:16</option>
+                  <option value="1:1">1:1</option>
+                  <option value="4:3">4:3</option>
+                  <option value="3:4">3:4</option>
+                  <option value="21:9">21:9</option>
+                  <option value="auto">auto</option>
+                </select>
+              </div>
+              <div>
+                <label for="cfgTelaSeconds">视频时长 (秒)</label>
+                <input type="number" id="cfgTelaSeconds" class="input-text" min="1" max="60" step="0.5" value="5" />
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Prompt Editor Tabs -->
         <div class="modal-tabs">
           <button class="modal-tab active" data-tab="sys">H3 系统提示词模板库</button>
@@ -355,6 +404,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>
