@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+import shutil
 import threading
 from typing import Any
 
@@ -38,6 +39,7 @@ class ImageItem:
     model: str = ""
     elapsed_sec: float = 0.0
     updated_at: str = ""
+    output_folder: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -82,6 +84,11 @@ class ProjectStore:
         ]
         image_files.sort(key=lambda p: _natural_sort_key(p.name))
 
+        stem_counts: dict[str, int] = {}
+        for img_path in image_files:
+            key = img_path.stem.lower()
+            stem_counts[key] = stem_counts.get(key, 0) + 1
+
         new_items: dict[str, ImageItem] = {}
         new_order: list[str] = []
 
@@ -89,6 +96,13 @@ class ProjectStore:
             fname = img_path.name
             stem = img_path.stem
             prev = existing_meta.get(fname, {})
+
+            folder_name = (
+                f"{stem}_{img_path.suffix.lstrip('.').lower()}"
+                if stem_counts.get(stem.lower(), 0) > 1
+                else stem
+            )
+            item_out_dir = out_path / folder_name
 
             # Read sidecar <stem>.txt in input folder as default custom_prompt if not saved in json yet
             sidecar_input_txt = in_path / f"{stem}.txt"
@@ -99,26 +113,30 @@ class ProjectStore:
                 except Exception:
                     pass
 
-            # Prefer on-disk output txt files if present so external edits stay in sync
-            en_file = out_path / f"{stem}.txt"
-            zh_file = out_path / f"{stem}.zh.txt"
+            # Prefer per-image subfolder txt files, falling back to legacy flat output txt files
+            en_candidates = [item_out_dir / f"{stem}.txt", out_path / f"{stem}.txt"]
+            zh_candidates = [item_out_dir / f"{stem}.zh.txt", out_path / f"{stem}.zh.txt"]
             prompt_en = str(prev.get("prompt_en", ""))
             prompt_zh = str(prev.get("prompt_zh", ""))
 
-            if en_file.is_file():
-                try:
-                    disk_en = en_file.read_text(encoding="utf-8").strip()
-                    if disk_en:
-                        prompt_en = disk_en
-                except Exception:
-                    pass
-            if zh_file.is_file():
-                try:
-                    disk_zh = zh_file.read_text(encoding="utf-8").strip()
-                    if disk_zh:
-                        prompt_zh = disk_zh
-                except Exception:
-                    pass
+            for en_file in en_candidates:
+                if en_file.is_file():
+                    try:
+                        disk_en = en_file.read_text(encoding="utf-8").strip()
+                        if disk_en:
+                            prompt_en = disk_en
+                            break
+                    except Exception:
+                        pass
+            for zh_file in zh_candidates:
+                if zh_file.is_file():
+                    try:
+                        disk_zh = zh_file.read_text(encoding="utf-8").strip()
+                        if disk_zh:
+                            prompt_zh = disk_zh
+                            break
+                    except Exception:
+                        pass
 
             status = str(prev.get("status", "pending"))
             if status == "running":
@@ -140,6 +158,7 @@ class ProjectStore:
                 model=str(prev.get("model", "")),
                 elapsed_sec=float(prev.get("elapsed_sec", 0.0) or 0.0),
                 updated_at=str(prev.get("updated_at", "")),
+                output_folder=str(item_out_dir) if item_out_dir.is_dir() else str(prev.get("output_folder", "")),
             )
             new_items[fname] = item
             new_order.append(fname)
@@ -270,20 +289,52 @@ class ProjectStore:
             self._sync_summary_files_locked()
             return ImageItem(**item.to_dict())
 
+    def _resolve_item_output_dir_locked(self, item: ImageItem) -> Path:
+        assert self.output_dir is not None
+        same_stem = sum(
+            1 for other in self._items.values() if other.stem.lower() == item.stem.lower()
+        )
+        if same_stem > 1:
+            ext = Path(item.filename).suffix.lstrip(".").lower()
+            folder_name = f"{item.stem}_{ext}" if ext else item.stem
+        else:
+            folder_name = item.stem
+        return self.output_dir / folder_name
+
     def _write_item_txt_files_locked(self, item: ImageItem) -> None:
         if not self.output_dir:
             return
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        en_file = self.output_dir / f"{item.stem}.txt"
+        item_dir = self._resolve_item_output_dir_locked(item)
+        item_dir.mkdir(parents=True, exist_ok=True)
+
+        # Copy the source image into the dedicated per-image output folder
+        src_img = Path(item.image_path)
+        if src_img.is_file():
+            dst_img = item_dir / item.filename
+            need_copy = True
+            if dst_img.is_file():
+                try:
+                    s_stat = src_img.stat()
+                    d_stat = dst_img.stat()
+                    if s_stat.st_size == d_stat.st_size and int(s_stat.st_mtime) == int(d_stat.st_mtime):
+                        need_copy = False
+                except OSError:
+                    need_copy = True
+            if need_copy:
+                shutil.copy2(src_img, dst_img)
+
+        en_file = item_dir / f"{item.stem}.txt"
         en_tmp = en_file.with_suffix(".txt.tmp")
         en_tmp.write_text(item.prompt_en + ("\n" if item.prompt_en else ""), encoding="utf-8")
         en_tmp.replace(en_file)
 
         if item.prompt_zh:
-            zh_file = self.output_dir / f"{item.stem}.zh.txt"
+            zh_file = item_dir / f"{item.stem}.zh.txt"
             zh_tmp = zh_file.with_suffix(".zh.txt.tmp")
             zh_tmp.write_text(item.prompt_zh + "\n", encoding="utf-8")
             zh_tmp.replace(zh_file)
+
+        item.output_folder = str(item_dir)
 
     def _sync_summary_files_locked(self) -> None:
         if not self.output_dir:
@@ -320,6 +371,7 @@ class ProjectStore:
             "elapsed_sec",
             "updated_at",
             "error",
+            "output_folder",
             "image_path",
         ]
         with csv_tmp.open("w", encoding="utf-8-sig", newline="") as f:

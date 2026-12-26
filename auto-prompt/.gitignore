@@ -2,3 +2,6 @@ __pycache__/
 *.py[cod]
 config.json
 _tmp_*/
+photo/
+_h3_prompts/
+

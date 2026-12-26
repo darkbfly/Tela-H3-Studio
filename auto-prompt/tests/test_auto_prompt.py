@@ -240,14 +240,19 @@ class TestWebAppEndToEnd(unittest.TestCase):
         self.assertEqual(q_done["failed_in_run"], 0)
         self.assertEqual(self.mock_strata.stop_calls, 1)
 
-        # Verify output files on disk
+        # Verify per-image output folders (image copy + EN/ZH txt) & summary files on disk
         out_dir = self.img_dir / "_h3_prompts"
-        self.assertTrue((out_dir / "shot_1.txt").is_file())
-        self.assertTrue((out_dir / "shot_1.zh.txt").is_file())
+        shot1_dir = out_dir / "shot_1"
+        shot2_dir = out_dir / "shot_2"
+        self.assertTrue((shot1_dir / "shot_1.png").is_file())
+        self.assertTrue((shot1_dir / "shot_1.txt").is_file())
+        self.assertTrue((shot1_dir / "shot_1.zh.txt").is_file())
+        self.assertTrue((shot2_dir / "shot_2.jpg").is_file())
+        self.assertTrue((shot2_dir / "shot_2.txt").is_file())
         self.assertTrue((out_dir / "prompts.json").is_file())
         self.assertTrue((out_dir / "prompts.csv").is_file())
 
-        en_text = (out_dir / "shot_1.txt").read_text(encoding="utf-8")
+        en_text = (shot1_dir / "shot_1.txt").read_text(encoding="utf-8")
         self.assertIn("<Picture 1>", en_text)
         self.assertIn("(GEN)", en_text)
 
@@ -256,6 +261,7 @@ class TestWebAppEndToEnd(unittest.TestCase):
             rows = list(csv.DictReader(f))
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows[0]["status"], "done")
+        self.assertEqual(rows[0]["output_folder"], str(shot1_dir))
 
         # 6. Single-image AI refinement on shot_1.png
         ref_res = self.client.post(
@@ -269,7 +275,7 @@ class TestWebAppEndToEnd(unittest.TestCase):
         self.assertEqual(ref_res.status_code, 200)
         self._wait_queue_idle()
 
-        en_refined = (out_dir / "shot_1.txt").read_text(encoding="utf-8")
+        en_refined = (shot1_dir / "shot_1.txt").read_text(encoding="utf-8")
         self.assertIn("(REFINED)", en_refined)
 
         # 7. Manual edit on shot_1.png syncs to disk
@@ -278,8 +284,8 @@ class TestWebAppEndToEnd(unittest.TestCase):
             json={"prompt_en": "MANUAL EN PROMPT", "prompt_zh": "手动中文翻译"},
         )
         self.assertEqual(edit_res.status_code, 200)
-        self.assertEqual((out_dir / "shot_1.txt").read_text(encoding="utf-8").strip(), "MANUAL EN PROMPT")
-        self.assertEqual((out_dir / "shot_1.zh.txt").read_text(encoding="utf-8").strip(), "手动中文翻译")
+        self.assertEqual((shot1_dir / "shot_1.txt").read_text(encoding="utf-8").strip(), "MANUAL EN PROMPT")
+        self.assertEqual((shot1_dir / "shot_1.zh.txt").read_text(encoding="utf-8").strip(), "手动中文翻译")
 
         # 8. Filter by locked
         locked_items = self.client.get("/api/items?status=locked").json()["items"]
