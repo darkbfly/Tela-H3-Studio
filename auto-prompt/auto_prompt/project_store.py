@@ -87,13 +87,21 @@ class ProjectStore:
             out_path = in_path / (output_subdir_name.strip() or "_h3_prompts")
 
         existing_meta = self._read_summary_json(out_path / "prompts.json")
+        saved_order = list(existing_meta.keys())
+        saved_rank = {name: idx for idx, name in enumerate(saved_order)}
 
         image_files = [
             p
             for p in in_path.iterdir()
             if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
         ]
-        image_files.sort(key=lambda p: _natural_sort_key(p.name))
+        image_files.sort(
+            key=lambda p: (
+                0 if p.name in saved_rank else 1,
+                saved_rank.get(p.name, 0),
+                _natural_sort_key(p.name),
+            )
+        )
 
         stem_counts: dict[str, int] = {}
         for img_path in image_files:
@@ -293,6 +301,65 @@ class ProjectStore:
             if not item or not self.output_dir:
                 return None
             return self._resolve_item_output_dir_locked(item)
+
+    def reorder_items(self, filenames: list[str]) -> list[str]:
+        """Update item display & batch order and persist to summary files."""
+        with self._lock:
+            seen: set[str] = set()
+            new_order: list[str] = []
+            for fname in filenames:
+                if fname in self._items and fname not in seen:
+                    new_order.append(fname)
+                    seen.add(fname)
+            for fname in self._order:
+                if fname not in seen:
+                    new_order.append(fname)
+                    seen.add(fname)
+            self._order = new_order
+            self._sync_summary_files_locked()
+            return list(self._order)
+
+    def save_uploaded_files(
+        self,
+        files: list[tuple[str, bytes]],
+        *,
+        fallback_input_dir: Path,
+        output_subdir_name: str = "_h3_prompts",
+        custom_output_dir: str = "",
+    ) -> dict[str, Any]:
+        """Save dragged-in image (and optional .txt) files into active input_dir and reload."""
+        with self._lock:
+            target_dir = self.input_dir
+            if target_dir is None:
+                fallback_input_dir.mkdir(parents=True, exist_ok=True)
+                target_dir = fallback_input_dir.resolve()
+
+            saved_images: list[str] = []
+            saved_texts: list[str] = []
+            for raw_name, content in files:
+                clean_name = Path(raw_name or "").name.strip()
+                if not clean_name:
+                    continue
+                suffix = Path(clean_name).suffix.lower()
+                if suffix not in IMAGE_EXTENSIONS and suffix not in (".txt", ".md"):
+                    continue
+                dest = target_dir / clean_name
+                dest.write_bytes(content)
+                if suffix in IMAGE_EXTENSIONS:
+                    saved_images.append(clean_name)
+                else:
+                    saved_texts.append(clean_name)
+
+        summary = self.load_folder(
+            target_dir,
+            output_subdir_name=output_subdir_name,
+            custom_output_dir=custom_output_dir,
+        )
+        return {
+            "saved_images": saved_images,
+            "saved_texts": saved_texts,
+            "summary": summary,
+        }
 
     @staticmethod
     def _refresh_item_warnings_locked(item: ImageItem) -> None:

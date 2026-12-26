@@ -274,7 +274,7 @@
             : item.prompt_zh || item.prompt_en || ((item.optimized_prompts || []).length ? `✨ 已优化 ${item.optimized_prompts.length} 条用户词` : "暂无生成结果");
 
         return `
-          <div class="img-card ${activeCls}" data-file="${escapeHtml(item.filename)}">
+          <div class="img-card ${activeCls}" data-file="${escapeHtml(item.filename)}" draggable="true">
             <div class="card-thumb-wrap">
               <input type="checkbox" class="card-check" data-check="${escapeHtml(item.filename)}" ${checked} />
               <div class="card-badges">
@@ -283,7 +283,7 @@
                 ${varBadge}
                 <span class="status-tag ${item.status}">${statusLabel(item.status)}</span>
               </div>
-              <img src="${thumbUrl}" loading="lazy" alt="${escapeHtml(item.filename)}" />
+              <img src="${thumbUrl}" loading="lazy" alt="${escapeHtml(item.filename)}" draggable="false" />
             </div>
             <div class="card-body">
               <div class="card-name" title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</div>
@@ -1117,8 +1117,228 @@
     });
   }
 
+  // ---------------- Drag & Drop (Images, Prompts, Reorder, Splitter) ----------------
+
+  function setupDragAndResize() {
+    // 1. Split pane resizer
+    const resizer = $("paneResizer");
+    const detailPane = $("detailPane");
+    const savedWidth = Number(localStorage.getItem("autoPrompt.detailPaneWidth") || 0);
+    if (savedWidth >= 320 && savedWidth <= 960) {
+      detailPane.style.width = `${savedWidth}px`;
+      detailPane.style.maxWidth = "72vw";
+    }
+
+    let resizing = false;
+    resizer.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      resizing = true;
+      resizer.classList.add("dragging");
+      document.body.style.cursor = "col-resize";
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!resizing) return;
+      const newW = Math.max(320, Math.min(window.innerWidth - 260, window.innerWidth - e.clientX));
+      detailPane.style.width = `${newW}px`;
+      detailPane.style.maxWidth = "72vw";
+    });
+    window.addEventListener("mouseup", () => {
+      if (!resizing) return;
+      resizing = false;
+      resizer.classList.remove("dragging");
+      document.body.style.cursor = "";
+      localStorage.setItem("autoPrompt.detailPaneWidth", String(parseInt(detailPane.style.width, 10) || 500));
+    });
+
+    // 2. Drag-in external image / .txt files onto gridPane
+    const gridPane = $("gridPane");
+    const overlay = $("gridDropOverlay");
+    let dragDepth = 0;
+
+    function isExternalFileDrag(e) {
+      const types = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
+      return types.includes("Files");
+    }
+
+    gridPane.addEventListener("dragenter", (e) => {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      overlay.classList.remove("hidden");
+    });
+    gridPane.addEventListener("dragover", (e) => {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    });
+    gridPane.addEventListener("dragleave", (e) => {
+      if (!isExternalFileDrag(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) overlay.classList.add("hidden");
+    });
+    gridPane.addEventListener("drop", async (e) => {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      overlay.classList.add("hidden");
+
+      const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+      if (!files.length) return;
+      const form = new FormData();
+      files.forEach((f) => form.append("files", f, f.name));
+      try {
+        const res = await fetch("/api/upload-files", { method: "POST", body: form });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        const imgCount = (data.saved_images || []).length;
+        const txtCount = (data.saved_texts || []).length;
+        if (!imgCount && !txtCount) {
+          toast("未检测到支持的图片或 .txt/.md 文件", "err");
+          return;
+        }
+        await loadConfigAndPrompts();
+        await loadProjectFromServer(false);
+        if (data.saved_images && data.saved_images.length) {
+          const first = state.items.find((i) => i.filename === data.saved_images[0]);
+          if (first) {
+            state.activeVariantId = null;
+            renderDetail(first, false);
+            renderGrid();
+          }
+        }
+        toast(`已拖入导入 ${imgCount} 张图片` + (txtCount ? `、${txtCount} 个提示词文件` : ""));
+      } catch (err) {
+        toast(`拖入导入失败: ${err.message}`, "err");
+      }
+    });
+
+    // 3. Drag-to-reorder cards inside imageGrid
+    const imageGrid = $("imageGrid");
+    let draggingCardFile = null;
+
+    imageGrid.addEventListener("dragstart", (e) => {
+      const card = e.target.closest(".img-card");
+      if (!card) return;
+      draggingCardFile = card.dataset.file;
+      card.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "copyMove";
+      e.dataTransfer.setData("application/x-autoprompt-card", draggingCardFile);
+      const absUrl = `${window.location.origin}/api/image/${encodeURIComponent(draggingCardFile)}`;
+      e.dataTransfer.setData("text/uri-list", absUrl);
+      e.dataTransfer.setData("DownloadURL", `application/octet-stream:${draggingCardFile}:${absUrl}`);
+    });
+
+    imageGrid.addEventListener("dragend", () => {
+      draggingCardFile = null;
+      imageGrid.querySelectorAll(".img-card.dragging, .img-card.drag-over").forEach((el) => {
+        el.classList.remove("dragging", "drag-over");
+      });
+    });
+
+    imageGrid.addEventListener("dragover", (e) => {
+      if (!draggingCardFile) return;
+      const card = e.target.closest(".img-card");
+      if (!card || card.dataset.file === draggingCardFile) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      imageGrid.querySelectorAll(".img-card.drag-over").forEach((el) => el.classList.remove("drag-over"));
+      card.classList.add("drag-over");
+    });
+
+    imageGrid.addEventListener("drop", async (e) => {
+      if (!draggingCardFile) return;
+      const targetCard = e.target.closest(".img-card");
+      if (!targetCard || targetCard.dataset.file === draggingCardFile) return;
+      e.preventDefault();
+      const targetFile = targetCard.dataset.file;
+      const order = state.items.map((i) => i.filename);
+      const fromIdx = order.indexOf(draggingCardFile);
+      const toIdx = order.indexOf(targetFile);
+      if (fromIdx === -1 || toIdx === -1) return;
+      order.splice(fromIdx, 1);
+      order.splice(toIdx, 0, draggingCardFile);
+
+      try {
+        await api("/api/items/reorder", {
+          method: "POST",
+          body: JSON.stringify({ filenames: order }),
+        });
+        await loadProjectFromServer(true);
+        toast("已更新图片排序");
+      } catch (err) {
+        toast(`排序保存失败: ${err.message}`, "err");
+      }
+    });
+
+    // 4. Drag-out full preview image (to Desktop / Tela Studio upload dropzone)
+    $("detailPreviewImg").addEventListener("dragstart", (e) => {
+      if (!state.activeFilename) return;
+      const fname = state.activeFilename;
+      const absUrl = `${window.location.origin}/api/image/${encodeURIComponent(fname)}`;
+      e.dataTransfer.effectAllowed = "copy";
+      e.dataTransfer.setData("text/uri-list", absUrl);
+      e.dataTransfer.setData("text/plain", absUrl);
+      e.dataTransfer.setData("DownloadURL", `application/octet-stream:${fname}:${absUrl}`);
+    });
+
+    // 5. Drag-out English & Chinese prompt handles (to Tela Studio prompt box / other apps)
+    function bindPromptDragOut(handleId, sourceInputId, label) {
+      const handle = $(handleId);
+      if (!handle) return;
+      handle.addEventListener("dragstart", (e) => {
+        const text = ($(sourceInputId).value || "").trim();
+        if (!text) {
+          e.preventDefault();
+          toast(`${label}为空，无法拖出`, "err");
+          return;
+        }
+        e.dataTransfer.effectAllowed = "copy";
+        e.dataTransfer.setData("text/plain", text);
+      });
+    }
+    bindPromptDragOut("dragPromptEn", "detailPromptEn", "英文 H3 提示词");
+    bindPromptDragOut("dragPromptZh", "detailPromptZh", "中文对照翻译");
+
+    // 6. Drag-in .txt / .md files or text onto any prompt input/textarea
+    const droppablePromptIds = [
+      "globalPromptQuick",
+      "detailCustomPrompt",
+      "detailPromptEn",
+      "detailPromptZh",
+      "cfgSystemPrompt",
+      "cfgOptimizerPrompt",
+    ];
+    droppablePromptIds.forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        el.classList.add("prompt-drop-active");
+      });
+      el.addEventListener("dragleave", () => {
+        el.classList.remove("prompt-drop-active");
+      });
+      el.addEventListener("drop", async (e) => {
+        el.classList.remove("prompt-drop-active");
+        const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+        const textFile = files.find((f) => /\.(txt|md|json|prompt)$/i.test(f.name) || f.type.startsWith("text/"));
+        if (!textFile) return; // Let native text-drop work normally for plain text drags!
+        e.preventDefault();
+        try {
+          const content = await textFile.text();
+          el.value = content.trim();
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          toast(`已从 ${textFile.name} 填入提示词`);
+        } catch (err) {
+          toast(`读取文件失败: ${err.message}`, "err");
+        }
+      });
+    });
+  }
+
   async function init() {
     bindEvents();
+    setupDragAndResize();
     await loadConfigAndPrompts();
     await loadProjectFromServer(false);
     await refreshStrataStatus();

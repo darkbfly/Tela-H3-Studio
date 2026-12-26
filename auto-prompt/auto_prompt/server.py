@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
@@ -68,6 +68,10 @@ class SingleQueueRequest(BaseModel):
 
 class PickFolderRequest(BaseModel):
     initial_dir: str = ""
+
+
+class ReorderRequest(BaseModel):
+    filenames: list[str]
 
 
 def _pick_folder_windows(initial_dir: str = "") -> str:
@@ -274,6 +278,33 @@ def create_app(
             "counts": summary["counts"],
             "items": proj_store.list_items(status=status, query=q),
         }
+
+    @app.post("/api/items/reorder")
+    def reorder_items(body: ReorderRequest) -> dict[str, Any]:
+        if not proj_store.is_loaded():
+            raise HTTPException(status_code=400, detail="请先加载图片文件夹")
+        order = proj_store.reorder_items(body.filenames)
+        return {"ok": True, "order": order}
+
+    @app.post("/api/upload-files")
+    async def upload_files(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+        cfg = cfg_store.load()
+        payloads: list[tuple[str, bytes]] = []
+        for f in files:
+            data = await f.read()
+            if f.filename and data is not None:
+                payloads.append((f.filename, data))
+        if not payloads:
+            raise HTTPException(status_code=400, detail="未收到有效文件")
+        res = proj_store.save_uploaded_files(
+            payloads,
+            fallback_input_dir=APP_ROOT / "photo",
+            output_subdir_name=cfg.output_subdir_name,
+            custom_output_dir=cfg.custom_output_dir,
+        )
+        if res["summary"].get("input_dir"):
+            cfg_store.add_recent_dir(res["summary"]["input_dir"])
+        return res
 
     @app.post("/api/items/{filename:path}/open-folder")
     def open_item_folder(filename: str) -> dict[str, Any]:
