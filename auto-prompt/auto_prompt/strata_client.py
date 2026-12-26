@@ -26,6 +26,7 @@ ZH_MARKER = "===TRANSLATION_ZH==="
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"<think>.*", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"^\s*```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL)
+_IDEA_MARKER_RE = re.compile(r"===\s*IDEA[_\s-]*(\d+)\s*===", re.IGNORECASE)
 
 
 class StrataError(RuntimeError):
@@ -41,13 +42,20 @@ class GenerationResult:
     elapsed_sec: float
 
 
+@dataclass
+class OptimizationResult:
+    ideas: list[str]
+    raw_response: str
+    model: str
+    elapsed_sec: float
+
+
 def strip_thinking_and_fences(text: str) -> str:
     """Remove <think>...</think> reasoning blocks and outer Markdown code fences."""
     cleaned = (text or "").strip()
     cleaned = _THINK_BLOCK_RE.sub("", cleaned).strip()
     if "<think>" in cleaned.lower():
         cleaned = _UNCLOSED_THINK_RE.sub("", cleaned).strip()
-    # Unwrap single outer code fence if present
     m = _CODE_FENCE_RE.match(cleaned)
     if m:
         cleaned = m.group(1).strip()
@@ -89,7 +97,6 @@ def parse_bilingual_output(raw_text: str) -> tuple[str, str]:
         zh_part = cleaned[zh_idx + len(ZH_MARKER) :]
         return _unwrap_fence(en_part), _unwrap_fence(zh_part)
 
-    # Fallback: try common Chinese translation headings if markers were omitted
     fallback_split = re.split(
         r"\n\s*(?:#{1,3}\s*)?(?:中文对照|中文翻译|Chinese Translation)\s*[:：]?\s*\n",
         cleaned,
@@ -100,6 +107,38 @@ def parse_bilingual_output(raw_text: str) -> tuple[str, str]:
         return _unwrap_fence(fallback_split[0]), _unwrap_fence(fallback_split[1])
 
     return cleaned, ""
+
+
+def parse_optimized_ideas(raw_text: str, expected_count: int = 1) -> list[str]:
+    """Extract 1..N optimized user prompts from Stage-1 vision model output."""
+    cleaned = strip_thinking_and_fences(raw_text)
+    if not cleaned:
+        return []
+
+    matches = list(_IDEA_MARKER_RE.finditer(cleaned))
+    if matches:
+        ideas: list[str] = []
+        for idx, m in enumerate(matches):
+            start = m.end()
+            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(cleaned)
+            body = _unwrap_fence(cleaned[start:end])
+            if body:
+                ideas.append(body)
+        if ideas:
+            return ideas[: max(1, expected_count)]
+
+    # Fallback when expected_count > 1 and model used "方案 1：" or "1." blocks
+    if expected_count > 1:
+        parts = re.split(
+            r"(?:^|\n)\s*(?:方案\s*\d+\s*[:：]|Idea\s*\d+\s*[:：]|\d+[\.、]\s+)",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        parts = [_unwrap_fence(p) for p in parts if _unwrap_fence(p)]
+        if len(parts) >= 2:
+            return parts[:expected_count]
+
+    return [cleaned]
 
 
 def encode_image_data_url(
@@ -131,35 +170,83 @@ def encode_image_data_url(
         return f"data:image/jpeg;base64,{b64}"
 
 
-def compose_user_instruction(
+def _merge_raw_user_constraints(
     *,
     global_prompt: str,
     custom_prompt: str,
     custom_mode: str = "append",
 ) -> str:
-    """Combine global user prompt and per-image custom constraint."""
     g = (global_prompt or "").strip()
     c = (custom_prompt or "").strip()
     mode = (custom_mode or "append").strip().lower()
-
     if c and mode == "override":
-        combined = c
-    elif g and c:
-        combined = f"{g}\n\nAdditional image-specific requirements:\n{c}"
-    elif c:
-        combined = c
-    elif g:
-        combined = g
+        return c
+    if g and c:
+        return f"{g}\n\nAdditional image-specific requirements:\n{c}"
+    return c or g
+
+
+def compose_optimizer_instruction(
+    *,
+    global_prompt: str,
+    custom_prompt: str,
+    custom_mode: str = "append",
+    count: int = 1,
+) -> str:
+    """Build Stage-1 user message asking AI to optimize/expand the user prompt based on the image."""
+    merged = _merge_raw_user_constraints(
+        global_prompt=global_prompt,
+        custom_prompt=custom_prompt,
+        custom_mode=custom_mode,
+    )
+    n = max(1, min(5, int(count or 1)))
+    if not merged:
+        merged = "（用户未填写额外限定，请根据画面内容自主构思最自然、有电影张力的动态与声音设计）"
+
+    markers = ", ".join(f"===IDEA_{i}===" for i in range(1, n + 1))
+    return (
+        f"请仔细观察附带的首帧参考图（<Picture 1>），结合下方用户的原始想法/限定，为这张图片优化并产出 {n} 条"
+        f"{'明显差异化的' if n > 1 else ''}中文视频动态与运镜提示词。\n"
+        f"严格使用标记 {markers} 分隔输出。\n\n"
+        f"用户原始提示词 / 限定条件：\n{merged}"
+    )
+
+
+def compose_user_instruction(
+    *,
+    global_prompt: str,
+    custom_prompt: str,
+    custom_mode: str = "append",
+    optimized_prompt: str = "",
+    variation_index: int = 1,
+    variation_total: int = 1,
+) -> str:
+    """Combine global/custom or AI-optimized prompt into the Stage-2 H3 generation request."""
+    if optimized_prompt.strip():
+        combined = optimized_prompt.strip()
     else:
-        combined = (
-            "Observe the image carefully and design natural, cinematic motion, subtle camera movement, "
-            "and realistic ambient sound that develop organically from this first frame."
+        combined = _merge_raw_user_constraints(
+            global_prompt=global_prompt,
+            custom_prompt=custom_prompt,
+            custom_mode=custom_mode,
+        )
+        if not combined:
+            combined = (
+                "Observe the image carefully and design natural, cinematic motion, subtle camera movement, "
+                "and realistic ambient sound that develop organically from this first frame."
+            )
+
+    var_note = ""
+    if variation_total > 1 and not optimized_prompt.strip():
+        var_note = (
+            f"\n\nCreative variation requirement: This is variation #{variation_index} of {variation_total}. "
+            "Choose a distinct camera movement, pacing, or character micro-action compared to other takes."
         )
 
     return (
         "Please analyze the attached image (<Picture 1>) as the exact first frame (0.00s) "
         "and write the MiniMax-H3 I2VA prompt plus Chinese translation strictly following the system instructions.\n\n"
-        f"User instructions / constraints:\n{combined}"
+        f"User instructions / constraints:\n{combined}{var_note}"
     )
 
 
@@ -301,7 +388,6 @@ class StrataClient:
                 killed_pids.append(self._managed_pid)
                 self._managed_pid = None
 
-        # Also attempt `strata.cmd stop` if it exists next to the bat file
         bat_path = Path(cfg.strata_bat_path)
         strata_cmd = bat_path.parent / "terminal" / "current" / "bin" / "strata.cmd"
         if strata_cmd.is_file():
@@ -315,7 +401,6 @@ class StrataClient:
             except Exception:
                 pass
 
-        # Fallback: kill process listening on Strata port if still alive on Windows
         parsed = urlparse(cfg.strata_base_url)
         port = parsed.port or 8080
         if os.name == "nt":
@@ -364,7 +449,7 @@ class StrataClient:
             pass
         return pids
 
-    def generate_prompt(
+    def _call_vision_chat(
         self,
         *,
         cfg: AppConfig,
@@ -372,8 +457,8 @@ class StrataClient:
         image_path: Path,
         user_text: str,
         model_override: str = "",
-    ) -> GenerationResult:
-        """Call Strata OpenAI-compatible vision endpoint and parse EN + ZH prompts."""
+        temperature_override: float | None = None,
+    ) -> tuple[str, str, float]:
         t0 = time.monotonic()
         model_name = (model_override or cfg.strata_model or "").strip()
         if not model_name:
@@ -390,7 +475,7 @@ class StrataClient:
 
         payload: dict[str, Any] = {
             "model": model_name,
-            "temperature": cfg.temperature,
+            "temperature": cfg.temperature if temperature_override is None else temperature_override,
             "max_tokens": cfg.max_tokens,
             "stream": False,
             "messages": [
@@ -436,11 +521,60 @@ class StrataClient:
         except Exception as exc:
             raise StrataError(f"解析 Strata 响应 JSON 失败: {exc}") from exc
 
+        elapsed = round(time.monotonic() - t0, 2)
+        return raw_text, model_name, elapsed
+
+    def optimize_user_prompts(
+        self,
+        *,
+        cfg: AppConfig,
+        optimizer_system_prompt: str,
+        image_path: Path,
+        user_text: str,
+        count: int = 1,
+        model_override: str = "",
+    ) -> OptimizationResult:
+        """Stage 1: Ask vision model to craft 1..N vivid, image-grounded user prompts."""
+        temp = max(cfg.temperature, 0.45 if count > 1 else 0.35)
+        raw_text, model_name, elapsed = self._call_vision_chat(
+            cfg=cfg,
+            system_prompt=optimizer_system_prompt,
+            image_path=image_path,
+            user_text=user_text,
+            model_override=model_override,
+            temperature_override=min(1.0, temp),
+        )
+        ideas = parse_optimized_ideas(raw_text, expected_count=count)
+        if not ideas:
+            raise StrataError("AI 优化用户提示词返回为空。")
+        return OptimizationResult(
+            ideas=ideas,
+            raw_response=raw_text,
+            model=model_name,
+            elapsed_sec=elapsed,
+        )
+
+    def generate_prompt(
+        self,
+        *,
+        cfg: AppConfig,
+        system_prompt: str,
+        image_path: Path,
+        user_text: str,
+        model_override: str = "",
+    ) -> GenerationResult:
+        """Stage 2: Call Strata vision endpoint and parse EN + ZH MiniMax-H3 prompts."""
+        raw_text, model_name, elapsed = self._call_vision_chat(
+            cfg=cfg,
+            system_prompt=system_prompt,
+            image_path=image_path,
+            user_text=user_text,
+            model_override=model_override,
+        )
         prompt_en, prompt_zh = parse_bilingual_output(raw_text)
         if not prompt_en:
             raise StrataError("模型返回内容为空（或在剥离思考过程后无有效提示词）。")
 
-        elapsed = round(time.monotonic() - t0, 2)
         return GenerationResult(
             prompt_en=prompt_en,
             prompt_zh=prompt_zh,

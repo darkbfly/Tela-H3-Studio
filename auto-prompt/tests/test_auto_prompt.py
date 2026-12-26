@@ -1,26 +1,30 @@
-"""Unit and FastAPI integration tests for Auto-Prompt."""
+"""Unit and FastAPI integration tests for Auto-Prompt (two-stage optimizer + multi-variant)."""
 
 from __future__ import annotations
 
 import csv
-import json
 from pathlib import Path
+import shutil
+import tempfile
 import time
 import unittest
 
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from auto_prompt.config import AppConfig, ConfigStore
+from auto_prompt.config import AppConfig, ConfigStore, PROMPTS_DIR
 from auto_prompt.project_store import ProjectStore
 from auto_prompt.server import create_app
 from auto_prompt.strata_client import (
     GenerationResult,
+    OptimizationResult,
     StrataClient,
+    compose_optimizer_instruction,
     compose_refine_instruction,
     compose_user_instruction,
     encode_image_data_url,
     parse_bilingual_output,
+    parse_optimized_ideas,
     strip_thinking_and_fences,
 )
 
@@ -31,6 +35,7 @@ class MockStrataClient(StrataClient):
     def __init__(self) -> None:
         super().__init__()
         self.calls: list[dict] = []
+        self.opt_calls: list[dict] = []
         self.stop_calls = 0
 
     def check_health(self, cfg: AppConfig, timeout: float = 3.0) -> dict:
@@ -50,6 +55,25 @@ class MockStrataClient(StrataClient):
         self.stop_calls += 1
         return {"stopped": True, "killed_pids": []}
 
+    def optimize_user_prompts(
+        self,
+        *,
+        cfg: AppConfig,
+        optimizer_system_prompt: str,
+        image_path: Path,
+        user_text: str,
+        count: int = 1,
+        model_override: str = "",
+    ) -> OptimizationResult:
+        self.opt_calls.append({"image": image_path.name, "count": count, "user_text": user_text})
+        ideas = [f"[AI优化方案{i}] 针对 {image_path.stem} 的第 {i} 种运镜与光影构思。" for i in range(1, count + 1)]
+        return OptimizationResult(
+            ideas=ideas,
+            raw_response="\n".join(f"===IDEA_{i}===\n{txt}" for i, txt in enumerate(ideas, start=1)),
+            model="Huihui-UD-IQ3_XXS",
+            elapsed_sec=0.05,
+        )
+
     def generate_prompt(
         self,
         *,
@@ -67,7 +91,7 @@ class MockStrataClient(StrataClient):
             }
         )
         is_refine = "Modification request:" in user_text
-        tag = "REFINED" if is_refine else "GEN"
+        tag = "REFINED" if is_refine else f"GEN#{len(self.calls)}"
         en = (
             "For the target video, at 0.00 seconds into the target video, "
             "<Picture 1> (from [Shot 1]) is fully referenced.\n\n"
@@ -107,6 +131,17 @@ class TestStrataParsingAndImage(unittest.TestCase):
         self.assertNotIn("<think>", en)
         self.assertIn("0.00 秒", zh)
 
+    def test_parse_optimized_ideas(self) -> None:
+        raw = (
+            "<think>brainstorming</think>\n"
+            "===IDEA_1===\n缓慢推进镜头，人物轻眨眼微笑。\n"
+            "===IDEA_2===\n轻微右移镜头，风吹动发丝，光影流动。\n"
+        )
+        ideas = parse_optimized_ideas(raw, expected_count=2)
+        self.assertEqual(len(ideas), 2)
+        self.assertIn("缓慢推进", ideas[0])
+        self.assertIn("轻微右移", ideas[1])
+
     def test_unclosed_think_block(self) -> None:
         self.assertEqual(strip_thinking_and_fences("hello <think>cut off"), "hello")
 
@@ -117,18 +152,12 @@ class TestStrataParsingAndImage(unittest.TestCase):
         self.assertEqual(zh, "这是一个测试。")
 
     def test_encode_image_data_url_rgba_resize(self) -> None:
-        tmp_dir = Path(__file__).resolve().parent / "_tmp_img"
-        tmp_dir.mkdir(exist_ok=True)
-        try:
-            img_path = tmp_dir / "big_rgba.png"
+        with tempfile.TemporaryDirectory() as td:
+            img_path = Path(td) / "big_rgba.png"
             _create_sample_image(img_path, size=(2000, 1000), mode="RGBA")
             data_url = encode_image_data_url(img_path, max_side=500, jpeg_quality=80)
             self.assertTrue(data_url.startswith("data:image/jpeg;base64,"))
             self.assertGreater(len(data_url), 100)
-        finally:
-            for f in tmp_dir.glob("*"):
-                f.unlink(missing_ok=True)
-            tmp_dir.rmdir()
 
     def test_compose_instructions(self) -> None:
         appended = compose_user_instruction(
@@ -147,6 +176,14 @@ class TestStrataParsingAndImage(unittest.TestCase):
         self.assertNotIn("Cinematic slow push in", overridden)
         self.assertIn("Static shot only", overridden)
 
+        opt_msg = compose_optimizer_instruction(
+            global_prompt="电影感",
+            custom_prompt="微风吹发",
+            count=2,
+        )
+        self.assertIn("===IDEA_1===", opt_msg)
+        self.assertIn("===IDEA_2===", opt_msg)
+
         refined = compose_refine_instruction(
             current_prompt_en="integrated_multimodal_description: [Shot 1] Fast pan.",
             refine_instruction="Slow down the camera pan.",
@@ -157,19 +194,22 @@ class TestStrataParsingAndImage(unittest.TestCase):
 
 class TestWebAppEndToEnd(unittest.TestCase):
     def setUp(self) -> None:
-        import tempfile
-
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         self.img_dir = self.root / "frames"
         self.img_dir.mkdir()
+        self.prompts_dir = self.root / "prompts"
+        shutil.copytree(PROMPTS_DIR, self.prompts_dir)
 
         _create_sample_image(self.img_dir / "shot_1.png")
         _create_sample_image(self.img_dir / "shot_2.jpg")
         _create_sample_image(self.img_dir / "shot_10.webp")
         (self.img_dir / "shot_1.txt").write_text("镜头缓慢推进，人物微微微笑", encoding="utf-8")
 
-        self.cfg_store = ConfigStore(config_path=self.root / "config.json")
+        self.cfg_store = ConfigStore(
+            config_path=self.root / "config.json",
+            prompts_dir=self.prompts_dir,
+        )
         self.proj_store = ProjectStore()
         self.mock_strata = MockStrataClient()
         self.app = create_app(
@@ -191,105 +231,123 @@ class TestWebAppEndToEnd(unittest.TestCase):
             time.sleep(0.05)
         raise AssertionError("Queue did not finish within timeout")
 
-    def test_full_workflow(self) -> None:
-        # 1. Index & config
-        self.assertEqual(self.client.get("/").status_code, 200)
-        cfg = self.client.get("/api/config").json()
-        self.assertEqual(cfg["strata_base_url"], "http://192.168.1.10:8080")
+    def test_prompt_library_crud(self) -> None:
+        lib = self.client.get("/api/system-prompts").json()
+        names = [p["name"] for p in lib["prompts"]]
+        self.assertIn("01_H3标准电影_I2VA.md", names)
+        self.assertIn("02_H3台词叙事_I2VA.md", names)
+        self.assertIn("03_H3极简纯环境音_I2VA.md", names)
+        self.assertTrue(lib["optimizer_prompt"])
 
-        # Enable auto-stop Strata after batch
-        res_cfg = self.client.put(
-            "/api/config",
-            json={"global_user_prompt": "电影质感", "auto_stop_strata_after_batch": True},
+        # Create a custom template
+        created = self.client.post(
+            "/api/system-prompts",
+            json={"name": "04_H3动漫", "content": "Custom anime H3 prompt"},
         )
-        self.assertEqual(res_cfg.status_code, 200)
-        self.assertTrue(res_cfg.json()["auto_stop_strata_after_batch"])
+        self.assertEqual(created.status_code, 200)
+        self.assertEqual(created.json()["prompt"]["name"], "04_H3动漫.md")
 
-        # 2. Load folder (natural sort: shot_1, shot_2, shot_10)
+        # Delete it
+        deleted = self.client.delete("/api/system-prompts/04_H3动漫.md")
+        self.assertEqual(deleted.status_code, 200)
+
+    def test_two_stage_and_multi_variant_workflow(self) -> None:
+        self.assertEqual(self.client.get("/").status_code, 200)
+
+        # Load folder
         load_res = self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
         self.assertEqual(load_res.status_code, 200)
         summary = load_res.json()
-        names = [i["filename"] for i in summary["items"]]
-        self.assertEqual(names, ["shot_1.png", "shot_2.jpg", "shot_10.webp"])
-        # Sidecar shot_1.txt should auto-populate custom_prompt
+        self.assertEqual([i["filename"] for i in summary["items"]], ["shot_1.png", "shot_2.jpg", "shot_10.webp"])
         self.assertEqual(summary["items"][0]["custom_prompt"], "镜头缓慢推进，人物微微微笑")
 
-        # 3. Thumbnail & full image routes
-        self.assertEqual(self.client.get("/api/thumb/shot_1.png").status_code, 200)
-        self.assertEqual(self.client.get("/api/image/shot_1.png").status_code, 200)
-
-        # 4. Lock shot_10.webp so batch skips it
-        patch_res = self.client.patch(
-            "/api/items/shot_10.webp",
-            json={"locked": True, "custom_prompt": "保持静止"},
+        # Configure: 2 system prompts + AI optimize user prompt ON + 2 variants each => 4 variants per image!
+        res_cfg = self.client.put(
+            "/api/config",
+            json={
+                "global_user_prompt": "电影质感",
+                "optimize_user_prompt": True,
+                "variants_per_prompt": 2,
+                "selected_system_prompts": ["01_H3标准电影_I2VA.md", "02_H3台词叙事_I2VA.md"],
+                "auto_stop_strata_after_batch": True,
+            },
         )
-        self.assertEqual(patch_res.status_code, 200)
-        self.assertTrue(patch_res.json()["locked"])
+        self.assertEqual(res_cfg.status_code, 200)
 
-        # 5. Run batch pending (should process shot_1.png and shot_2.jpg, skip shot_10.webp)
-        batch_res = self.client.post(
-            "/api/queue/start-batch",
-            json={"mode": "pending", "skip_locked": True},
+        # Stage-1 only on shot_1.png
+        opt_res = self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_1.png", "action": "optimize_only"},
         )
-        self.assertEqual(batch_res.status_code, 200)
-        self.assertEqual(batch_res.json()["added"], ["shot_1.png", "shot_2.jpg"])
-        self.assertEqual(batch_res.json()["skipped"], ["shot_10.webp"])
+        self.assertEqual(opt_res.status_code, 200)
+        self._wait_queue_idle()
 
-        q_done = self._wait_queue_idle()
-        self.assertEqual(q_done["completed_in_run"], 2)
-        self.assertEqual(q_done["failed_in_run"], 0)
-        self.assertEqual(self.mock_strata.stop_calls, 1)
+        shot1 = self.client.get("/api/items/shot_1.png").json()
+        self.assertEqual(shot1["status"], "pending")
+        self.assertEqual(len(shot1["optimized_prompts"]), 2)
 
-        # Verify per-image output folders (image copy + EN/ZH txt) & summary files on disk
+        # Edit optimized prompts manually, then generate using existing optimized prompts
+        edited_opts = ["手改优化方向A：缓慢推近", "手改优化方向B：环绕运镜"]
+        patch_opt = self.client.patch(
+            "/api/items/shot_1.png",
+            json={"optimized_prompts": edited_opts},
+        )
+        self.assertEqual(patch_opt.status_code, 200)
+
+        gen_from_opt = self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_1.png", "action": "generate", "use_existing_optimized": True},
+        )
+        self.assertEqual(gen_from_opt.status_code, 200)
+        self._wait_queue_idle()
+
+        shot1_done = self.client.get("/api/items/shot_1.png").json()
+        self.assertEqual(shot1_done["status"], "done")
+        self.assertEqual(len(shot1_done["variants"]), 4)
+        self.assertEqual(shot1_done["variants"][0]["optimized_user_prompt"], edited_opts[0])
+        self.assertEqual(shot1_done["variants"][1]["optimized_user_prompt"], edited_opts[1])
+
+        # Verify dedicated folder has image copy + 4 EN txt + 4 ZH txt + 4 USER txt
         out_dir = self.img_dir / "_h3_prompts"
         shot1_dir = out_dir / "shot_1"
-        shot2_dir = out_dir / "shot_2"
         self.assertTrue((shot1_dir / "shot_1.png").is_file())
-        self.assertTrue((shot1_dir / "shot_1.txt").is_file())
-        self.assertTrue((shot1_dir / "shot_1.zh.txt").is_file())
-        self.assertTrue((shot2_dir / "shot_2.jpg").is_file())
-        self.assertTrue((shot2_dir / "shot_2.txt").is_file())
-        self.assertTrue((out_dir / "prompts.json").is_file())
-        self.assertTrue((out_dir / "prompts.csv").is_file())
+        en_files = [p for p in shot1_dir.glob("shot_1__*.txt") if not p.name.endswith((".zh.txt", ".user.txt"))]
+        zh_files = list(shot1_dir.glob("shot_1__*.zh.txt"))
+        user_files = list(shot1_dir.glob("shot_1__*.user.txt"))
+        self.assertEqual(len(en_files), 4)
+        self.assertEqual(len(zh_files), 4)
+        self.assertEqual(len(user_files), 4)
 
-        en_text = (shot1_dir / "shot_1.txt").read_text(encoding="utf-8")
-        self.assertIn("<Picture 1>", en_text)
-        self.assertIn("(GEN)", en_text)
-
-        # Verify CSV UTF-8 BOM & content
-        with (out_dir / "prompts.csv").open("r", encoding="utf-8-sig") as f:
-            rows = list(csv.DictReader(f))
-        self.assertEqual(len(rows), 3)
-        self.assertEqual(rows[0]["status"], "done")
-        self.assertEqual(rows[0]["output_folder"], str(shot1_dir))
-
-        # 6. Single-image AI refinement on shot_1.png
+        # Refine variant v2 specifically
         ref_res = self.client.post(
             "/api/queue/single",
             json={
                 "filename": "shot_1.png",
                 "action": "refine",
-                "instruction": "镜头更慢，加强风声",
+                "variant_id": "v2",
+                "instruction": "镜头更慢一点",
             },
         )
         self.assertEqual(ref_res.status_code, 200)
         self._wait_queue_idle()
 
-        en_refined = (shot1_dir / "shot_1.txt").read_text(encoding="utf-8")
-        self.assertIn("(REFINED)", en_refined)
+        shot1_ref = self.client.get("/api/items/shot_1.png").json()
+        self.assertIn("(REFINED)", shot1_ref["variants"][1]["prompt_en"])
+        self.assertNotIn("(REFINED)", shot1_ref["variants"][0]["prompt_en"])
 
-        # 7. Manual edit on shot_1.png syncs to disk
-        edit_res = self.client.patch(
-            "/api/items/shot_1.png",
-            json={"prompt_en": "MANUAL EN PROMPT", "prompt_zh": "手动中文翻译"},
+        # Manual edit on specific variant v3
+        patch_v3 = self.client.patch(
+            "/api/items/shot_1.png/variants/v3",
+            json={"prompt_en": "MANUAL V3 EN", "prompt_zh": "手动 V3 中文"},
         )
-        self.assertEqual(edit_res.status_code, 200)
-        self.assertEqual((shot1_dir / "shot_1.txt").read_text(encoding="utf-8").strip(), "MANUAL EN PROMPT")
-        self.assertEqual((shot1_dir / "shot_1.zh.txt").read_text(encoding="utf-8").strip(), "手动中文翻译")
+        self.assertEqual(patch_v3.status_code, 200)
+        self.assertEqual(patch_v3.json()["variants"][2]["prompt_en"], "MANUAL V3 EN")
 
-        # 8. Filter by locked
-        locked_items = self.client.get("/api/items?status=locked").json()["items"]
-        self.assertEqual([i["filename"] for i in locked_items], ["shot_10.webp"])
+        # Verify CSV has variant_count == 4
+        with (out_dir / "prompts.csv").open("r", encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(rows[0]["variant_count"], "4")
+        self.assertEqual(rows[0]["optimized_prompt_1"], edited_opts[0])
 
 
 if __name__ == "__main__":

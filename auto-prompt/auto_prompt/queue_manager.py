@@ -1,4 +1,4 @@
-"""Serial background queue manager for Strata (--parallel 1) prompt generation."""
+"""Serial background queue manager supporting two-stage AI optimization and multi-variant H3 generation."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from .config import ConfigStore
 from .project_store import ProjectStore
 from .strata_client import (
     StrataClient,
+    compose_optimizer_instruction,
     compose_refine_instruction,
     compose_user_instruction,
 )
@@ -22,8 +23,10 @@ from .strata_client import (
 @dataclass
 class QueueTask:
     filename: str
-    action: str = "generate"  # "generate" | "refine"
+    action: str = "generate"  # "generate" | "optimize_only" | "refine"
     instruction: str = ""
+    variant_id: str = ""
+    use_existing_optimized: bool = False
     skip_if_locked: bool = True
 
 
@@ -51,12 +54,13 @@ class QueueManager:
         self._starting_strata = False
         self._current_file = ""
         self._current_action = ""
+        self._current_stage = ""
         self._total_in_run = 0
         self._completed_in_run = 0
         self._failed_in_run = 0
         self._skipped_in_run = 0
         self._last_error = ""
-        self._logs: deque[str] = deque(maxlen=120)
+        self._logs: deque[str] = deque(maxlen=150)
 
     def _log(self, message: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -71,6 +75,7 @@ class QueueManager:
                 "starting_strata": self._starting_strata,
                 "current_file": self._current_file,
                 "current_action": self._current_action,
+                "current_stage": self._current_stage,
                 "pending_files": [t.filename for t in self._queue],
                 "pending_count": len(self._queue),
                 "total_in_run": self._total_in_run,
@@ -130,25 +135,34 @@ class QueueManager:
         *,
         action: str = "generate",
         instruction: str = "",
+        variant_id: str = "",
+        use_existing_optimized: bool = False,
         front: bool = True,
     ) -> dict[str, Any]:
         item = self.project_store.get_item(filename)
         if not item:
             raise FileNotFoundError(f"未找到图片: {filename}")
 
-        act = "refine" if action == "refine" else "generate"
+        if action == "refine":
+            act = "refine"
+        elif action == "optimize_only":
+            act = "optimize_only"
+        else:
+            act = "generate"
+
         if act == "refine" and not item.prompt_en.strip():
             raise ValueError("该图片尚未生成英文 H3 提示词，无法执行二次微调，请先生成。")
         if act == "refine" and not instruction.strip():
             raise ValueError("请输入二次微调修改意见。")
 
         with self._lock:
-            # Remove any duplicate pending task for the same filename so latest request wins
             self._queue = deque(t for t in self._queue if t.filename != filename)
             task = QueueTask(
                 filename=filename,
                 action=act,
                 instruction=instruction.strip(),
+                variant_id=variant_id.strip(),
+                use_existing_optimized=bool(use_existing_optimized),
                 skip_if_locked=False,
             )
             if front:
@@ -161,8 +175,12 @@ class QueueManager:
             else:
                 self._total_in_run += 1
 
-            label = "二次微调" if act == "refine" else "单张重新生成"
-            self._log(f"已加入{label}任务: {filename}")
+            labels = {
+                "refine": "二次微调",
+                "optimize_only": "AI 优化用户词",
+                "generate": "单张生成 H3",
+            }
+            self._log(f"已加入{labels[act]}任务: {filename}")
             self._ensure_worker_locked()
 
         return {"queued": filename, "action": act, "status": self.get_status()}
@@ -205,6 +223,10 @@ class QueueManager:
         self._worker = threading.Thread(target=self._worker_loop, name="AutoPromptWorker", daemon=True)
         self._worker.start()
 
+    def _set_stage(self, stage: str) -> None:
+        with self._lock:
+            self._current_stage = stage
+
     def _worker_loop(self) -> None:
         processed_any = False
         try:
@@ -221,6 +243,7 @@ class QueueManager:
                         task = self._queue.popleft()
                         self._current_file = task.filename
                         self._current_action = task.action
+                        self._current_stage = ""
                     else:
                         paused = False
                         task = None
@@ -232,9 +255,7 @@ class QueueManager:
                 if task is None:
                     break
 
-                # Always load fresh config, system prompt, and item metadata right before running
                 cfg = self.config_store.load()
-                system_prompt = self.config_store.read_system_prompt(cfg)
                 item = self.project_store.get_item(task.filename)
 
                 if not item:
@@ -242,6 +263,7 @@ class QueueManager:
                         self._skipped_in_run += 1
                         self._current_file = ""
                         self._current_action = ""
+                        self._current_stage = ""
                     continue
 
                 if task.skip_if_locked and item.locked:
@@ -249,9 +271,11 @@ class QueueManager:
                         self._skipped_in_run += 1
                         self._current_file = ""
                         self._current_action = ""
+                        self._current_stage = ""
                     self._log(f"跳过已锁定图片: {task.filename}")
                     continue
 
+                prev_status = item.status
                 self.project_store.set_status(task.filename, "running")
                 processed_any = True
 
@@ -274,40 +298,18 @@ class QueueManager:
                         )
                         break
 
-                    if task.action == "refine":
-                        user_text = compose_refine_instruction(
-                            current_prompt_en=item.prompt_en,
-                            refine_instruction=task.instruction,
-                            global_prompt=cfg.global_user_prompt,
-                            custom_prompt=item.custom_prompt,
-                        )
-                        self._log(f"开始微调: {task.filename}")
+                    active_model = health.get("active_model", "")
+                    image_path = Path(item.image_path)
+
+                    if task.action == "optimize_only":
+                        self._run_optimize_only(cfg, item, image_path, active_model, prev_status)
+                    elif task.action == "refine":
+                        self._run_refine(cfg, item, image_path, task, active_model)
                     else:
-                        user_text = compose_user_instruction(
-                            global_prompt=cfg.global_user_prompt,
-                            custom_prompt=item.custom_prompt,
-                            custom_mode=cfg.custom_prompt_mode,
-                        )
-                        self._log(f"开始生成: {task.filename}")
+                        self._run_generate(cfg, item, image_path, task, active_model)
 
-                    res = self.strata_client.generate_prompt(
-                        cfg=cfg,
-                        system_prompt=system_prompt,
-                        image_path=Path(item.image_path),
-                        user_text=user_text,
-                        model_override=health.get("active_model", ""),
-                    )
-
-                    self.project_store.save_generation_result(
-                        task.filename,
-                        prompt_en=res.prompt_en,
-                        prompt_zh=res.prompt_zh,
-                        model=res.model,
-                        elapsed_sec=res.elapsed_sec,
-                    )
                     with self._lock:
                         self._completed_in_run += 1
-                    self._log(f"完成: {task.filename}（耗时 {res.elapsed_sec}s）")
                 except Exception as exc:
                     err_msg = str(exc)
                     with self._lock:
@@ -320,8 +322,8 @@ class QueueManager:
                     with self._lock:
                         self._current_file = ""
                         self._current_action = ""
+                        self._current_stage = ""
 
-            # Auto-stop Strata after batch completes if configured
             if processed_any and not self._stop_event.is_set():
                 cfg = self.config_store.load()
                 if cfg.auto_stop_strata_after_batch:
@@ -334,3 +336,209 @@ class QueueManager:
                 self._starting_strata = False
                 self._current_file = ""
                 self._current_action = ""
+                self._current_stage = ""
+
+    def _run_optimize_only(
+        self,
+        cfg: Any,
+        item: Any,
+        image_path: Path,
+        active_model: str,
+        prev_status: str,
+    ) -> None:
+        count = max(1, int(cfg.variants_per_prompt))
+        self._set_stage(f"阶段 1：AI 优化用户词（{count} 条）")
+        self._log(f"开始 AI 优化用户词: {item.filename}（目标 {count} 条）")
+
+        optimizer_sys = self.config_store.read_optimizer_prompt()
+        opt_user = compose_optimizer_instruction(
+            global_prompt=cfg.global_user_prompt,
+            custom_prompt=item.custom_prompt,
+            custom_mode=cfg.custom_prompt_mode,
+            count=count,
+        )
+        opt_res = self.strata_client.optimize_user_prompts(
+            cfg=cfg,
+            optimizer_system_prompt=optimizer_sys,
+            image_path=image_path,
+            user_text=opt_user,
+            count=count,
+            model_override=active_model,
+        )
+        self.project_store.save_optimized_prompts(item.filename, opt_res.ideas)
+        restored = "done" if item.prompt_en else (prev_status if prev_status != "running" else "pending")
+        self.project_store.set_status(item.filename, restored, "")
+        self._log(f"用户词优化完成: {item.filename}（共 {len(opt_res.ideas)} 条，耗时 {opt_res.elapsed_sec}s）")
+
+    def _run_refine(
+        self,
+        cfg: Any,
+        item: Any,
+        image_path: Path,
+        task: QueueTask,
+        active_model: str,
+    ) -> None:
+        self._set_stage("AI 二次微调")
+        target_variant = None
+        if task.variant_id and item.variants:
+            for v in item.variants:
+                if v.get("variant_id") == task.variant_id:
+                    target_variant = v
+                    break
+        if target_variant is None and item.variants:
+            target_variant = item.variants[0]
+
+        current_en = str(target_variant.get("prompt_en")) if target_variant else item.prompt_en
+        sys_name = str(target_variant.get("system_prompt_name") or "") if target_variant else ""
+        try:
+            sys_prompt = (
+                self.config_store.read_system_prompt_by_name(sys_name)
+                if sys_name
+                else self.config_store.read_system_prompt(cfg)
+            )
+        except FileNotFoundError:
+            sys_prompt = self.config_store.read_system_prompt(cfg)
+
+        user_text = compose_refine_instruction(
+            current_prompt_en=current_en,
+            refine_instruction=task.instruction,
+            global_prompt=cfg.global_user_prompt,
+            custom_prompt=item.custom_prompt,
+        )
+        self._log(f"开始微调: {item.filename} ({task.variant_id or 'v1'})")
+        res = self.strata_client.generate_prompt(
+            cfg=cfg,
+            system_prompt=sys_prompt,
+            image_path=image_path,
+            user_text=user_text,
+            model_override=active_model,
+        )
+        if target_variant:
+            self.project_store.update_variant(
+                item.filename,
+                str(target_variant.get("variant_id", "v1")),
+                prompt_en=res.prompt_en,
+                prompt_zh=res.prompt_zh,
+                model=res.model,
+                elapsed_sec=res.elapsed_sec,
+            )
+        else:
+            self.project_store.save_generation_result(
+                item.filename,
+                prompt_en=res.prompt_en,
+                prompt_zh=res.prompt_zh,
+                model=res.model,
+                elapsed_sec=res.elapsed_sec,
+            )
+        self._log(f"微调完成: {item.filename}（耗时 {res.elapsed_sec}s）")
+
+    def _run_generate(
+        self,
+        cfg: Any,
+        item: Any,
+        image_path: Path,
+        task: QueueTask,
+        active_model: str,
+    ) -> None:
+        selected_sys = list(cfg.selected_system_prompts or [])
+        if not selected_sys:
+            avail = self.config_store.list_system_prompts()
+            if avail:
+                selected_sys = [avail[0]["name"]]
+        count = max(1, int(cfg.variants_per_prompt))
+
+        opt_ideas: list[str] = []
+        if task.use_existing_optimized and item.optimized_prompts:
+            opt_ideas = list(item.optimized_prompts)
+            self._log(f"复用已审阅的 {len(opt_ideas)} 条优化用户词: {item.filename}")
+        elif cfg.optimize_user_prompt:
+            self._set_stage(f"阶段 1：AI 优化用户词（{count} 条）")
+            self._log(f"阶段 1 优化用户词: {item.filename}（目标 {count} 条）")
+            optimizer_sys = self.config_store.read_optimizer_prompt()
+            opt_user = compose_optimizer_instruction(
+                global_prompt=cfg.global_user_prompt,
+                custom_prompt=item.custom_prompt,
+                custom_mode=cfg.custom_prompt_mode,
+                count=count,
+            )
+            opt_res = self.strata_client.optimize_user_prompts(
+                cfg=cfg,
+                optimizer_system_prompt=optimizer_sys,
+                image_path=image_path,
+                user_text=opt_user,
+                count=count,
+                model_override=active_model,
+            )
+            opt_ideas = opt_res.ideas
+            self.project_store.save_optimized_prompts(item.filename, opt_ideas)
+            self._log(f"阶段 1 完成: {item.filename}（产出 {len(opt_ideas)} 条用户词，耗时 {opt_res.elapsed_sec}s）")
+
+        if self._stop_event.is_set():
+            self.project_store.set_status(
+                item.filename,
+                "done" if item.prompt_en else "pending",
+                "",
+            )
+            return
+
+        # Build Stage-2 jobs
+        jobs: list[tuple[str, str, int, int, str]] = []
+        for sys_name in selected_sys:
+            if opt_ideas:
+                for idx, idea_text in enumerate(opt_ideas, start=1):
+                    jobs.append((sys_name, idea_text, idx, len(opt_ideas), Path(sys_name).stem))
+            else:
+                for idx in range(1, count + 1):
+                    jobs.append((sys_name, "", idx, count, Path(sys_name).stem))
+
+        variants_out: list[dict[str, Any]] = []
+        total_jobs = len(jobs)
+        for j_idx, (sys_name, idea_text, v_idx, v_total, sys_stem) in enumerate(jobs, start=1):
+            if self._stop_event.is_set():
+                break
+            self._set_stage(f"阶段 2：生成 H3（{j_idx}/{total_jobs} · {sys_stem}）")
+            sys_prompt = self.config_store.read_system_prompt_by_name(sys_name)
+            user_text = compose_user_instruction(
+                global_prompt=cfg.global_user_prompt,
+                custom_prompt=item.custom_prompt,
+                custom_mode=cfg.custom_prompt_mode,
+                optimized_prompt=idea_text,
+                variation_index=v_idx,
+                variation_total=v_total,
+            )
+            self._log(f"阶段 2 生成 H3 [{j_idx}/{total_jobs}]: {item.filename} · {sys_stem}")
+            res = self.strata_client.generate_prompt(
+                cfg=cfg,
+                system_prompt=sys_prompt,
+                image_path=image_path,
+                user_text=user_text,
+                model_override=active_model,
+            )
+            label = f"{sys_stem} #{v_idx}" if v_total > 1 else sys_stem
+            variants_out.append(
+                {
+                    "variant_id": f"v{j_idx}",
+                    "label": label,
+                    "system_prompt_name": sys_name,
+                    "optimized_user_prompt": idea_text,
+                    "prompt_en": res.prompt_en,
+                    "prompt_zh": res.prompt_zh,
+                    "model": res.model,
+                    "elapsed_sec": res.elapsed_sec,
+                }
+            )
+
+        if variants_out:
+            self.project_store.save_variants_result(
+                item.filename,
+                variants=variants_out,
+                optimized_prompts=opt_ideas if opt_ideas else None,
+            )
+            total_t = round(sum(float(v["elapsed_sec"]) for v in variants_out), 2)
+            self._log(f"完成: {item.filename}（共 {len(variants_out)} 条 H3 提示词，耗时 {total_t}s）")
+        else:
+            self.project_store.set_status(
+                item.filename,
+                "done" if item.prompt_en else "pending",
+                "",
+            )

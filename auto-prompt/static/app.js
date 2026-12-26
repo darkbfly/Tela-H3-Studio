@@ -1,6 +1,8 @@
 (() => {
   const state = {
     config: null,
+    systemPrompts: [],
+    optimizerPrompt: "",
     items: [],
     counts: { total: 0, pending: 0, running: 0, done: 0, error: 0, locked: 0 },
     inputDir: "",
@@ -9,8 +11,10 @@
     searchQuery: "",
     selectedSet: new Set(),
     activeFilename: null,
+    activeVariantId: null,
     queueStatus: null,
-    detailDirty: { custom: false, en: false, zh: false },
+    detailDirty: { custom: false, opt: false, en: false, zh: false },
+    modalTab: "sys",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -56,13 +60,21 @@
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
 
-  // ---------------- Config & Strata ----------------
+  // ---------------- Config & Multi System Prompts ----------------
 
-  async function loadConfig() {
-    const cfg = await api("/api/config");
+  async function loadConfigAndPrompts() {
+    const [cfg, lib] = await Promise.all([
+      api("/api/config"),
+      api("/api/system-prompts"),
+    ]);
     state.config = cfg;
+    state.systemPrompts = lib.prompts || [];
+    state.optimizerPrompt = lib.optimizer_prompt || "";
+
     $("globalPromptQuick").value = cfg.global_user_prompt || "";
     $("customPromptMode").value = cfg.custom_prompt_mode || "append";
+    $("chkOptimizeUserPrompt").checked = Boolean(cfg.optimize_user_prompt);
+    $("selVariantsCount").value = String(cfg.variants_per_prompt || 1);
     $("chkAutoStopStrata").checked = Boolean(cfg.auto_stop_strata_after_batch);
     $("detailModeBadge").textContent =
       cfg.custom_prompt_mode === "override" ? "覆盖全局词" : "追加到全局词";
@@ -74,17 +86,40 @@
     if (!state.inputDir && cfg.last_input_dir) {
       $("inputDir").value = cfg.last_input_dir;
     }
+
+    renderPresetChips();
+  }
+
+  function renderPresetChips() {
+    const container = $("presetChips");
+    const selected = new Set((state.config && state.config.selected_system_prompts) || []);
+    container.innerHTML = state.systemPrompts
+      .map((p) => {
+        const active = selected.has(p.name) ? "active" : "";
+        const mark = selected.has(p.name) ? "✓" : "+";
+        return `<button class="preset-chip ${active}" data-preset="${escapeHtml(p.name)}" title="${escapeHtml(p.name)}">${mark} ${escapeHtml(p.label)}</button>`;
+      })
+      .join("");
+
+    const selCount = Math.max(1, selected.size);
+    const varCount = Number($("selVariantsCount").value) || 1;
+    const total = selCount * varCount;
+    const optTag = $("chkOptimizeUserPrompt").checked ? "（含 AI 优化用户词）" : "";
+    $("presetSummary").textContent = `每图生成 ${total} 条${optTag}`;
   }
 
   let quickCfgTimer = null;
-  function scheduleQuickConfigSave() {
+  function scheduleQuickConfigSave(extraPatch = {}) {
     clearTimeout(quickCfgTimer);
     quickCfgTimer = setTimeout(async () => {
       try {
         const patch = {
           global_user_prompt: $("globalPromptQuick").value,
           custom_prompt_mode: $("customPromptMode").value,
+          optimize_user_prompt: $("chkOptimizeUserPrompt").checked,
+          variants_per_prompt: Number($("selVariantsCount").value) || 1,
           auto_stop_strata_after_batch: $("chkAutoStopStrata").checked,
+          ...extraPatch,
         };
         state.config = await api("/api/config", {
           method: "PUT",
@@ -92,10 +127,11 @@
         });
         $("detailModeBadge").textContent =
           state.config.custom_prompt_mode === "override" ? "覆盖全局词" : "追加到全局词";
+        renderPresetChips();
       } catch (err) {
         toast(`保存全局设置失败: ${err.message}`, "err");
       }
-    }, 350);
+    }, 220);
   }
 
   async function refreshStrataStatus() {
@@ -169,10 +205,11 @@
       });
       state.selectedSet.clear();
       state.activeFilename = null;
-      state.detailDirty = { custom: false, en: false, zh: false };
+      state.activeVariantId = null;
+      state.detailDirty = { custom: false, opt: false, en: false, zh: false };
       $("inputDir").value = summary.input_dir;
       clearDetail();
-      await loadConfig();
+      await loadConfigAndPrompts();
       await loadProjectFromServer(false);
       toast(`已加载 ${summary.counts.total} 张图片`);
     } catch (err) {
@@ -216,13 +253,15 @@
         const activeCls = state.activeFilename === item.filename ? "active" : "";
         const thumbUrl = `/api/thumb/${encodeURIComponent(item.filename)}`;
         const lockBadge = item.locked ? `<span class="status-tag locked">🔒</span>` : "";
+        const vCount = (item.variants || []).length;
+        const varBadge = vCount > 1 ? `<span class="status-tag variants">×${vCount}</span>` : "";
         const customLine = item.custom_prompt
           ? `<div class="card-custom-tag" title="${escapeHtml(item.custom_prompt)}">✎ ${escapeHtml(item.custom_prompt)}</div>`
           : "";
         const snippet =
           item.status === "error"
             ? `❌ ${item.error || "生成失败"}`
-            : item.prompt_zh || item.prompt_en || "暂无生成结果";
+            : item.prompt_zh || item.prompt_en || ((item.optimized_prompts || []).length ? `✨ 已优化 ${item.optimized_prompts.length} 条用户词` : "暂无生成结果");
 
         return `
           <div class="img-card ${activeCls}" data-file="${escapeHtml(item.filename)}">
@@ -230,6 +269,7 @@
               <input type="checkbox" class="card-check" data-check="${escapeHtml(item.filename)}" ${checked} />
               <div class="card-badges">
                 ${lockBadge}
+                ${varBadge}
                 <span class="status-tag ${item.status}">${statusLabel(item.status)}</span>
               </div>
               <img src="${thumbUrl}" loading="lazy" alt="${escapeHtml(item.filename)}" />
@@ -246,12 +286,48 @@
     grid.innerHTML = html;
   }
 
-  // ---------------- Detail Panel ----------------
+  // ---------------- Detail Panel & Multi-Variant Tabs ----------------
 
   function clearDetail() {
     state.activeFilename = null;
+    state.activeVariantId = null;
     $("detailEmpty").classList.remove("hidden");
     $("detailContent").classList.add("hidden");
+  }
+
+  function getActiveVariant(item) {
+    const list = item.variants || [];
+    if (!list.length) return null;
+    const found = list.find((v) => v.variant_id === state.activeVariantId);
+    return found || list[0];
+  }
+
+  function renderOptimizedPrompts(item, fromPoll, isSame) {
+    const block = $("optPromptsBlock");
+    const listEl = $("optPromptsList");
+    const opts = item.optimized_prompts || [];
+
+    if (!opts.length) {
+      block.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
+    }
+    block.classList.remove("hidden");
+
+    if (fromPoll && isSame && state.detailDirty.opt) {
+      return;
+    }
+    state.detailDirty.opt = false;
+    listEl.innerHTML = opts
+      .map(
+        (txt, idx) => `
+          <div class="opt-item">
+            <span class="opt-item-label">优化方向 #${idx + 1}</span>
+            <textarea class="opt-prompt-area" data-opt-idx="${idx}" rows="3">${escapeHtml(txt)}</textarea>
+          </div>
+        `
+      )
+      .join("");
   }
 
   function renderDetail(item, fromPoll = false) {
@@ -294,18 +370,55 @@
       $("detailCustomPrompt").value = item.custom_prompt || "";
       state.detailDirty.custom = false;
     }
+
+    renderOptimizedPrompts(item, fromPoll, isSame);
+
+    // Render variant tabs
+    const variants = item.variants || [];
+    $("variantCountHint").textContent = `${variants.length} 条`;
+    const activeV = getActiveVariant(item);
+    state.activeVariantId = activeV ? activeV.variant_id : null;
+
+    $("variantTabs").innerHTML = variants.length
+      ? variants
+          .map((v, idx) => {
+            const cls = v.variant_id === state.activeVariantId ? "active" : "";
+            return `<button class="variant-tab ${cls}" data-vid="${escapeHtml(v.variant_id)}">#${idx + 1} ${escapeHtml(v.label || v.variant_id)}</button>`;
+          })
+          .join("")
+      : `<span class="hint-text">尚未生成 H3 提示词</span>`;
+
+    // Show variant's used optimized user prompt if present
+    const usedOpt = activeV && activeV.optimized_user_prompt ? activeV.optimized_user_prompt : "";
+    if (usedOpt) {
+      $("variantUsedOptBlock").classList.remove("hidden");
+      $("variantUsedOptText").textContent = usedOpt;
+    } else {
+      $("variantUsedOptBlock").classList.add("hidden");
+    }
+
+    const enVal = activeV ? activeV.prompt_en || "" : item.prompt_en || "";
+    const zhVal = activeV ? activeV.prompt_zh || "" : item.prompt_zh || "";
+
     if (!fromPoll || !isSame || !state.detailDirty.en) {
-      $("detailPromptEn").value = item.prompt_en || "";
+      $("detailPromptEn").value = enVal;
       state.detailDirty.en = false;
     }
     if (!fromPoll || !isSame || !state.detailDirty.zh) {
-      $("detailPromptZh").value = item.prompt_zh || "";
+      $("detailPromptZh").value = zhVal;
       state.detailDirty.zh = false;
     }
 
     const busy = item.status === "running";
     $("btnRegenSingle").disabled = busy;
-    $("btnRefineSingle").disabled = busy || !item.prompt_en;
+    $("btnOptimizeOnly").disabled = busy;
+    $("btnGenFromOpt").disabled = busy;
+    $("btnRefineSingle").disabled = busy || !enVal;
+  }
+
+  function collectOptimizedPromptsFromUI() {
+    const areas = Array.from(document.querySelectorAll(".opt-prompt-area"));
+    return areas.map((el) => el.value.trim()).filter(Boolean);
   }
 
   async function saveDetailFields(fields, silent = false) {
@@ -316,11 +429,37 @@
         body: JSON.stringify(fields),
       });
       if ("custom_prompt" in fields) state.detailDirty.custom = false;
+      if ("optimized_prompts" in fields) state.detailDirty.opt = false;
       if ("prompt_en" in fields) state.detailDirty.en = false;
       if ("prompt_zh" in fields) state.detailDirty.zh = false;
       renderDetail(updated, false);
       await loadProjectFromServer(true);
       if (!silent) toast("已保存");
+      return updated;
+    } catch (err) {
+      toast(`保存失败: ${err.message}`, "err");
+      return null;
+    }
+  }
+
+  async function saveActiveVariantFields(fields, silent = false) {
+    if (!state.activeFilename) return null;
+    if (!state.activeVariantId) {
+      return saveDetailFields(fields, silent);
+    }
+    try {
+      const updated = await api(
+        `/api/items/${encodeURIComponent(state.activeFilename)}/variants/${encodeURIComponent(state.activeVariantId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(fields),
+        }
+      );
+      if ("prompt_en" in fields) state.detailDirty.en = false;
+      if ("prompt_zh" in fields) state.detailDirty.zh = false;
+      renderDetail(updated, false);
+      await loadProjectFromServer(true);
+      if (!silent) toast("已保存当前版本修改");
       return updated;
     } catch (err) {
       toast(`保存失败: ${err.message}`, "err");
@@ -355,8 +494,8 @@
       } else if (q.running && q.paused) {
         $("queueSummaryText").textContent = `队列已暂停（剩余 ${q.pending_count} 张）`;
       } else if (q.running) {
-        const actLabel = q.current_action === "refine" ? "微调中" : "生成中";
-        $("queueSummaryText").textContent = `${actLabel}: ${q.current_file || "准备中..."}（待处理 ${q.pending_count} 张）`;
+        const stageText = q.current_stage ? ` · ${q.current_stage}` : "";
+        $("queueSummaryText").textContent = `处理中: ${q.current_file || "准备中..."}${stageText}（待处理 ${q.pending_count} 张）`;
       } else if (total > 0) {
         $("queueSummaryText").textContent = `批次完成：成功 ${q.completed_in_run} 张，失败 ${q.failed_in_run} 张`;
       } else {
@@ -365,7 +504,6 @@
 
       $("queueLogs").textContent = (q.logs || []).join("\n");
 
-      // Refresh items while running or right when finishing
       if (q.running || wasRunning) {
         await loadProjectFromServer(true);
       }
@@ -375,11 +513,24 @@
     }
   }
 
-  // ---------------- Settings Modal ----------------
+  // ---------------- Settings & Prompt Library Modal ----------------
+
+  function syncModalPromptSelect(preferredName = "") {
+    const sel = $("selEditSysPrompt");
+    sel.innerHTML = state.systemPrompts
+      .map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.label)} (${escapeHtml(p.name)})</option>`)
+      .join("");
+    const target =
+      state.systemPrompts.find((p) => p.name === preferredName) ||
+      state.systemPrompts[0];
+    if (target) {
+      sel.value = target.name;
+      $("cfgSystemPrompt").value = target.content || "";
+    }
+  }
 
   async function openSettingsModal() {
-    await loadConfig();
-    const sys = await api("/api/system-prompt");
+    await loadConfigAndPrompts();
     const cfg = state.config;
     $("cfgStrataUrl").value = cfg.strata_base_url || "";
     $("cfgStrataBat").value = cfg.strata_bat_path || "";
@@ -390,8 +541,9 @@
     $("cfgMaxTokens").value = cfg.max_tokens || 3500;
     $("cfgAutoStart").checked = Boolean(cfg.auto_start_strata);
     $("cfgAutoStop").checked = Boolean(cfg.auto_stop_strata_after_batch);
-    $("sysPromptPathLabel").textContent = sys.path || "prompts/system_prompt.md";
-    $("cfgSystemPrompt").value = sys.content || "";
+
+    syncModalPromptSelect((cfg.selected_system_prompts || [])[0] || "");
+    $("cfgOptimizerPrompt").value = state.optimizerPrompt || "";
     $("settingsModal").classList.remove("hidden");
   }
 
@@ -409,14 +561,23 @@
         auto_stop_strata_after_batch: $("cfgAutoStop").checked,
       };
       await api("/api/config", { method: "PUT", body: JSON.stringify(patch) });
-      await api("/api/system-prompt", {
+
+      const curSysName = $("selEditSysPrompt").value;
+      if (curSysName) {
+        await api("/api/system-prompts", {
+          method: "POST",
+          body: JSON.stringify({ name: curSysName, content: $("cfgSystemPrompt").value }),
+        });
+      }
+      await api("/api/optimizer-prompt", {
         method: "PUT",
-        body: JSON.stringify({ content: $("cfgSystemPrompt").value }),
+        body: JSON.stringify({ content: $("cfgOptimizerPrompt").value }),
       });
-      await loadConfig();
+
+      await loadConfigAndPrompts();
       await refreshStrataStatus();
       $("settingsModal").classList.add("hidden");
-      toast("系统提示词与设置已保存");
+      toast("模板与设置已保存");
     } catch (err) {
       toast(`保存失败: ${err.message}`, "err");
     }
@@ -445,9 +606,32 @@
       if (e.key === "Enter") openFolder($("inputDir").value);
     });
 
-    $("globalPromptQuick").addEventListener("input", scheduleQuickConfigSave);
-    $("customPromptMode").addEventListener("change", scheduleQuickConfigSave);
-    $("chkAutoStopStrata").addEventListener("change", scheduleQuickConfigSave);
+    $("globalPromptQuick").addEventListener("input", () => scheduleQuickConfigSave());
+    $("customPromptMode").addEventListener("change", () => scheduleQuickConfigSave());
+    $("chkOptimizeUserPrompt").addEventListener("change", () => scheduleQuickConfigSave());
+    $("selVariantsCount").addEventListener("change", () => scheduleQuickConfigSave());
+    $("chkAutoStopStrata").addEventListener("change", () => scheduleQuickConfigSave());
+
+    // Toggle system prompt preset chips
+    $("presetChips").addEventListener("click", (e) => {
+      const chip = e.target.closest(".preset-chip");
+      if (!chip) return;
+      const name = chip.dataset.preset;
+      const cur = new Set((state.config && state.config.selected_system_prompts) || []);
+      if (cur.has(name)) {
+        if (cur.size <= 1) {
+          toast("至少保留勾选 1 套系统提示词", "err");
+          return;
+        }
+        cur.delete(name);
+      } else {
+        cur.add(name);
+      }
+      const next = Array.from(cur);
+      state.config.selected_system_prompts = next;
+      renderPresetChips();
+      scheduleQuickConfigSave({ selected_system_prompts: next });
+    });
 
     // Filter pills
     $("filterPills").addEventListener("click", async (e) => {
@@ -484,7 +668,8 @@
       const fname = card.dataset.file;
       const item = state.items.find((i) => i.filename === fname);
       if (item) {
-        state.detailDirty = { custom: false, en: false, zh: false };
+        state.activeVariantId = null;
+        state.detailDirty = { custom: false, opt: false, en: false, zh: false };
         renderDetail(item, false);
         renderGrid();
       }
@@ -551,9 +736,12 @@
       $("queueLogs").classList.toggle("hidden");
     });
 
-    // Detail actions
+    // Detail dirty flags
     $("detailCustomPrompt").addEventListener("input", () => {
       state.detailDirty.custom = true;
+    });
+    $("optPromptsList").addEventListener("input", () => {
+      state.detailDirty.opt = true;
     });
     $("detailPromptEn").addEventListener("input", () => {
       state.detailDirty.en = true;
@@ -562,14 +750,28 @@
       state.detailDirty.zh = true;
     });
 
+    // Variant tab switch
+    $("variantTabs").addEventListener("click", (e) => {
+      const tab = e.target.closest(".variant-tab");
+      if (!tab || !state.activeFilename) return;
+      state.activeVariantId = tab.dataset.vid;
+      state.detailDirty.en = false;
+      state.detailDirty.zh = false;
+      const item = state.items.find((i) => i.filename === state.activeFilename);
+      if (item) renderDetail(item, false);
+    });
+
     $("btnSaveCustom").addEventListener("click", () =>
       saveDetailFields({ custom_prompt: $("detailCustomPrompt").value })
     );
+    $("btnSaveOptPrompts").addEventListener("click", () =>
+      saveDetailFields({ optimized_prompts: collectOptimizedPromptsFromUI() })
+    );
     $("btnSaveEn").addEventListener("click", () =>
-      saveDetailFields({ prompt_en: $("detailPromptEn").value })
+      saveActiveVariantFields({ prompt_en: $("detailPromptEn").value })
     );
     $("btnSaveZh").addEventListener("click", () =>
-      saveDetailFields({ prompt_zh: $("detailPromptZh").value })
+      saveActiveVariantFields({ prompt_zh: $("detailPromptZh").value })
     );
 
     $("btnToggleLock").addEventListener("click", async () => {
@@ -578,6 +780,46 @@
       const nextLocked = !(cur && cur.locked);
       await saveDetailFields({ locked: nextLocked }, true);
       toast(nextLocked ? "已锁定该图" : "已取消锁定");
+    });
+
+    // Stage 1 only: Optimize user prompt
+    $("btnOptimizeOnly").addEventListener("click", async () => {
+      if (!state.activeFilename) return;
+      if (state.detailDirty.custom) {
+        await saveDetailFields({ custom_prompt: $("detailCustomPrompt").value }, true);
+      }
+      try {
+        await api("/api/queue/single", {
+          method: "POST",
+          body: JSON.stringify({ filename: state.activeFilename, action: "optimize_only" }),
+        });
+        toast(`已加入 AI 优化用户词: ${state.activeFilename}`);
+        await refreshQueueStatus();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    // Generate H3 directly from edited optimized prompts
+    $("btnGenFromOpt").addEventListener("click", async () => {
+      if (!state.activeFilename) return;
+      if (state.detailDirty.opt) {
+        await saveDetailFields({ optimized_prompts: collectOptimizedPromptsFromUI() }, true);
+      }
+      try {
+        await api("/api/queue/single", {
+          method: "POST",
+          body: JSON.stringify({
+            filename: state.activeFilename,
+            action: "generate",
+            use_existing_optimized: true,
+          }),
+        });
+        toast(`已使用优化后用户词生成 H3: ${state.activeFilename}`);
+        await refreshQueueStatus();
+      } catch (err) {
+        toast(err.message, "err");
+      }
     });
 
     $("btnRegenSingle").addEventListener("click", async () => {
@@ -605,7 +847,7 @@
         return;
       }
       if (state.detailDirty.en) {
-        await saveDetailFields({ prompt_en: $("detailPromptEn").value }, true);
+        await saveActiveVariantFields({ prompt_en: $("detailPromptEn").value }, true);
       }
       if (state.detailDirty.custom) {
         await saveDetailFields({ custom_prompt: $("detailCustomPrompt").value }, true);
@@ -617,6 +859,7 @@
             filename: state.activeFilename,
             action: "refine",
             instruction,
+            variant_id: state.activeVariantId || "",
           }),
         });
         $("detailRefineInput").value = "";
@@ -635,11 +878,11 @@
       }
       try {
         await navigator.clipboard.writeText(text);
-        toast("已复制英文 H3 提示词");
+        toast("已复制当前英文 H3 提示词");
       } catch {
         $("detailPromptEn").select();
         document.execCommand("copy");
-        toast("已复制英文 H3 提示词");
+        toast("已复制当前英文 H3 提示词");
       }
     });
 
@@ -682,16 +925,82 @@
       }
     });
 
-    // Settings modal
+    // Settings modal & Prompt Library
     $("btnOpenSettings").addEventListener("click", openSettingsModal);
     $("btnCloseSettings").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
     $("btnCancelSettings").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
     $("btnSaveSettings").addEventListener("click", saveSettingsModal);
-    $("btnResetSysPrompt").addEventListener("click", async () => {
+
+    document.querySelectorAll(".modal-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".modal-tab").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const tab = btn.dataset.tab;
+        $("tabSysPrompts").classList.toggle("hidden", tab !== "sys");
+        $("tabOptPrompt").classList.toggle("hidden", tab !== "opt");
+      });
+    });
+
+    $("selEditSysPrompt").addEventListener("change", () => {
+      const name = $("selEditSysPrompt").value;
+      const found = state.systemPrompts.find((p) => p.name === name);
+      if (found) $("cfgSystemPrompt").value = found.content || "";
+    });
+
+    $("btnNewSysPrompt").addEventListener("click", async () => {
+      const rawName = window.prompt("请输入新系统提示词模板名称（如 04_H3动漫风格_I2VA）：");
+      if (!rawName || !rawName.trim()) return;
+      const baseContent = $("cfgSystemPrompt").value || "";
       try {
-        const res = await api("/api/system-prompt/reset", { method: "POST" });
-        $("cfgSystemPrompt").value = res.content || "";
-        toast("已恢复默认官方 H3 系统提示词模板");
+        const res = await api("/api/system-prompts", {
+          method: "POST",
+          body: JSON.stringify({ name: rawName.trim(), content: baseContent }),
+        });
+        state.systemPrompts = res.prompts || [];
+        syncModalPromptSelect(res.prompt.name);
+        renderPresetChips();
+        toast(`已新建模板: ${res.prompt.name}`);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    $("btnDelSysPrompt").addEventListener("click", async () => {
+      const name = $("selEditSysPrompt").value;
+      if (!name) return;
+      if (!window.confirm(`确定删除系统提示词模板「${name}」吗？`)) return;
+      try {
+        const res = await api(`/api/system-prompts/${encodeURIComponent(name)}`, {
+          method: "DELETE",
+        });
+        state.systemPrompts = res.prompts || [];
+        state.config.selected_system_prompts = res.selected || state.config.selected_system_prompts;
+        syncModalPromptSelect("");
+        renderPresetChips();
+        toast(`已删除模板: ${name}`);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    $("btnResetAllPrompts").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/system-prompts/reset", { method: "POST" });
+        state.systemPrompts = res.prompts || [];
+        syncModalPromptSelect($("selEditSysPrompt").value);
+        renderPresetChips();
+        toast("已恢复默认 3 套 H3 系统提示词模板");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    $("btnResetOptPrompt").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/optimizer-prompt/reset", { method: "POST" });
+        state.optimizerPrompt = res.content || "";
+        $("cfgOptimizerPrompt").value = state.optimizerPrompt;
+        toast("已恢复默认 AI 优化用户词指令");
       } catch (err) {
         toast(err.message, "err");
       }
@@ -700,7 +1009,7 @@
 
   async function init() {
     bindEvents();
-    await loadConfig();
+    await loadConfigAndPrompts();
     await loadProjectFromServer(false);
     await refreshStrataStatus();
     await refreshQueueStatus();

@@ -31,12 +31,24 @@ class LoadProjectRequest(BaseModel):
 
 class UpdateItemRequest(BaseModel):
     custom_prompt: str | None = None
+    optimized_prompts: list[str] | None = None
     locked: bool | None = None
     prompt_en: str | None = None
     prompt_zh: str | None = None
 
 
+class UpdateVariantRequest(BaseModel):
+    optimized_user_prompt: str | None = None
+    prompt_en: str | None = None
+    prompt_zh: str | None = None
+
+
 class SystemPromptRequest(BaseModel):
+    content: str
+
+
+class NamedSystemPromptRequest(BaseModel):
+    name: str
     content: str
 
 
@@ -48,8 +60,10 @@ class BatchQueueRequest(BaseModel):
 
 class SingleQueueRequest(BaseModel):
     filename: str
-    action: str = "generate"  # "generate" | "refine"
+    action: str = "generate"  # "generate" | "optimize_only" | "refine"
     instruction: str = ""
+    variant_id: str = ""
+    use_existing_optimized: bool = False
 
 
 class PickFolderRequest(BaseModel):
@@ -97,11 +111,9 @@ def create_app(
         strata_client=strata,
     )
 
-    # Bounded in-memory thumbnail cache: (path, mtime_ns) -> jpeg bytes
     thumb_cache: OrderedDict[tuple[str, int], bytes] = OrderedDict()
     thumb_cache_max = 256
 
-    # Auto-load last input folder if it still exists
     initial_cfg = cfg_store.load()
     if initial_cfg.last_input_dir and Path(initial_cfg.last_input_dir).is_dir():
         try:
@@ -113,7 +125,7 @@ def create_app(
         except Exception:
             pass
 
-    app = FastAPI(title="Auto-Prompt H3 Workbench", version="0.1.0")
+    app = FastAPI(title="Auto-Prompt H3 Workbench", version="0.2.0")
     app.state.config_store = cfg_store
     app.state.project_store = proj_store
     app.state.strata_client = strata
@@ -126,7 +138,7 @@ def create_app(
             raise HTTPException(status_code=500, detail="前端文件 static/index.html 缺失")
         return FileResponse(index_html, headers={"Cache-Control": "no-store"})
 
-    # ---------------- Config & System Prompt ----------------
+    # ---------------- Config & Multi System Prompts ----------------
 
     @app.get("/api/config")
     def get_config() -> dict[str, Any]:
@@ -137,6 +149,60 @@ def create_app(
         cfg = cfg_store.update(patch)
         return cfg.to_dict()
 
+    @app.get("/api/system-prompts")
+    def list_system_prompts() -> dict[str, Any]:
+        cfg = cfg_store.load()
+        return {
+            "prompts": cfg_store.list_system_prompts(),
+            "selected": cfg.selected_system_prompts,
+            "optimizer_prompt": cfg_store.read_optimizer_prompt(),
+        }
+
+    @app.post("/api/system-prompts")
+    def save_named_system_prompt(body: NamedSystemPromptRequest) -> dict[str, Any]:
+        try:
+            saved = cfg_store.save_system_prompt_by_name(body.name, body.content)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "prompt": saved, "prompts": cfg_store.list_system_prompts()}
+
+    @app.delete("/api/system-prompts/{name}")
+    def delete_named_system_prompt(name: str) -> dict[str, Any]:
+        try:
+            deleted = cfg_store.delete_system_prompt_by_name(name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"未找到模板: {name}")
+        return {
+            "ok": True,
+            "prompts": cfg_store.list_system_prompts(),
+            "selected": cfg_store.load().selected_system_prompts,
+        }
+
+    @app.post("/api/system-prompts/reset")
+    def reset_all_system_prompts() -> dict[str, Any]:
+        prompts = cfg_store.reset_default_prompts()
+        return {
+            "ok": True,
+            "prompts": prompts,
+            "optimizer_prompt": cfg_store.read_optimizer_prompt(),
+        }
+
+    @app.get("/api/optimizer-prompt")
+    def get_optimizer_prompt() -> dict[str, Any]:
+        return {"content": cfg_store.read_optimizer_prompt()}
+
+    @app.put("/api/optimizer-prompt")
+    def put_optimizer_prompt(body: SystemPromptRequest) -> dict[str, Any]:
+        saved = cfg_store.write_optimizer_prompt(body.content)
+        return {"ok": True, "path": str(saved)}
+
+    @app.post("/api/optimizer-prompt/reset")
+    def reset_optimizer_prompt() -> dict[str, Any]:
+        return {"ok": True, "content": cfg_store.reset_optimizer_prompt()}
+
+    # Legacy single-prompt endpoints kept for compatibility
     @app.get("/api/system-prompt")
     def get_system_prompt() -> dict[str, Any]:
         cfg = cfg_store.load()
@@ -194,7 +260,7 @@ def create_app(
             os.startfile(str(out_dir))  # type: ignore[attr-defined]
         return {"ok": True, "output_dir": str(out_dir)}
 
-    # ---------------- Items ----------------
+    # ---------------- Items & Variants ----------------
 
     @app.get("/api/items")
     def list_items(
@@ -216,11 +282,29 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"未找到图片: {filename}")
         return item.to_dict()
 
+    @app.patch("/api/items/{filename:path}/variants/{variant_id}")
+    def patch_item_variant(
+        filename: str,
+        variant_id: str,
+        body: UpdateVariantRequest,
+    ) -> dict[str, Any]:
+        updated = proj_store.update_variant(
+            filename,
+            variant_id,
+            prompt_en=body.prompt_en,
+            prompt_zh=body.prompt_zh,
+            optimized_user_prompt=body.optimized_user_prompt,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"未找到图片或变体: {filename}/{variant_id}")
+        return updated.to_dict()
+
     @app.patch("/api/items/{filename:path}")
     def patch_item(filename: str, body: UpdateItemRequest) -> dict[str, Any]:
         updated = proj_store.update_item(
             filename,
             custom_prompt=body.custom_prompt,
+            optimized_prompts=body.optimized_prompts,
             locked=body.locked,
             prompt_en=body.prompt_en,
             prompt_zh=body.prompt_zh,
@@ -327,6 +411,8 @@ def create_app(
                 body.filename,
                 action=body.action,
                 instruction=body.instruction,
+                variant_id=body.variant_id,
+                use_existing_optimized=body.use_existing_optimized,
                 front=True,
             )
         except (FileNotFoundError, ValueError) as exc:

@@ -1,19 +1,39 @@
-"""Configuration persistence and default system prompt management."""
+"""Configuration persistence, multi-system-prompt library, and optimizer prompt management."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
+import re
 import threading
 from typing import Any
 
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = APP_ROOT / "config.json"
-DEFAULT_SYSTEM_PROMPT_PATH = APP_ROOT / "prompts" / "system_prompt.md"
+PROMPTS_DIR = APP_ROOT / "prompts"
+OPTIMIZER_PROMPT_FILENAME = "user_prompt_optimizer.md"
+DEFAULT_SYSTEM_PROMPT_FILENAME = "01_H3标准电影_I2VA.md"
+LEGACY_SYSTEM_PROMPT_FILENAME = "system_prompt.md"
 
 _CONFIG_LOCK = threading.RLock()
+_INVALID_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _natural_key(name: str) -> list[Any]:
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", name)]
+
+
+def sanitize_prompt_filename(name: str) -> str:
+    clean = _INVALID_NAME_RE.sub("_", (name or "").strip()).strip(". ")
+    if not clean:
+        raise ValueError("模板名称不能为空")
+    if not clean.lower().endswith((".md", ".txt")):
+        clean = f"{clean}.md"
+    if clean.lower() == OPTIMIZER_PROMPT_FILENAME.lower():
+        raise ValueError("该名称为系统保留的优化器模板文件名，请换一个名称")
+    return clean
 
 
 @dataclass
@@ -31,7 +51,12 @@ class AppConfig:
     jpeg_quality: int = 88
     global_user_prompt: str = ""
     custom_prompt_mode: str = "append"  # "append" | "override"
-    system_prompt_path: str = "prompts/system_prompt.md"
+    optimize_user_prompt: bool = False
+    variants_per_prompt: int = 1
+    selected_system_prompts: list[str] = field(
+        default_factory=lambda: [DEFAULT_SYSTEM_PROMPT_FILENAME]
+    )
+    system_prompt_path: str = f"prompts/{DEFAULT_SYSTEM_PROMPT_FILENAME}"
     last_input_dir: str = ""
     recent_dirs: list[str] = field(default_factory=list)
     output_subdir_name: str = "_h3_prompts"
@@ -43,7 +68,7 @@ class AppConfig:
         return asdict(self)
 
     def resolve_system_prompt_path(self) -> Path:
-        p = Path(self.system_prompt_path or "prompts/system_prompt.md")
+        p = Path(self.system_prompt_path or f"prompts/{DEFAULT_SYSTEM_PROMPT_FILENAME}")
         if not p.is_absolute():
             p = APP_ROOT / p
         return p
@@ -60,6 +85,10 @@ def _coerce_config(raw: dict[str, Any]) -> AppConfig:
         elif key == "recent_dirs":
             if isinstance(val, list):
                 data[key] = [str(x).strip() for x in val if str(x).strip()][:12]
+        elif key == "selected_system_prompts":
+            if isinstance(val, list):
+                cleaned = [str(x).strip() for x in val if str(x).strip()]
+                data[key] = cleaned or [DEFAULT_SYSTEM_PROMPT_FILENAME]
         elif isinstance(data[key], bool):
             data[key] = bool(val)
         elif isinstance(data[key], int):
@@ -81,22 +110,33 @@ def _coerce_config(raw: dict[str, Any]) -> AppConfig:
     data["max_tokens"] = max(256, min(16384, data["max_tokens"]))
     data["strata_startup_timeout"] = max(15, min(900, data["strata_startup_timeout"]))
     data["request_timeout"] = max(30, min(1200, data["request_timeout"]))
+    data["variants_per_prompt"] = max(1, min(5, int(data["variants_per_prompt"])))
     data["output_subdir_name"] = data["output_subdir_name"].strip() or "_h3_prompts"
     return AppConfig(**data)
 
 
 class ConfigStore:
-    """Thread-safe JSON config store."""
+    """Thread-safe JSON config store + multi-system-prompt library."""
 
-    def __init__(self, config_path: Path = CONFIG_PATH) -> None:
+    def __init__(
+        self,
+        config_path: Path = CONFIG_PATH,
+        prompts_dir: Path = PROMPTS_DIR,
+    ) -> None:
         self.config_path = config_path
-        self._default_system_prompt_snapshot = self._read_default_template()
+        self.prompts_dir = prompts_dir
+        self._builtin_snapshots: dict[str, str] = self._capture_builtin_snapshots()
 
-    @staticmethod
-    def _read_default_template() -> str:
-        if DEFAULT_SYSTEM_PROMPT_PATH.is_file():
-            return DEFAULT_SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
-        return ""
+    def _capture_builtin_snapshots(self) -> dict[str, str]:
+        snaps: dict[str, str] = {}
+        if PROMPTS_DIR.is_dir():
+            for p in PROMPTS_DIR.iterdir():
+                if p.is_file() and p.suffix.lower() in (".md", ".txt"):
+                    try:
+                        snaps[p.name] = p.read_text(encoding="utf-8")
+                    except Exception:
+                        pass
+        return snaps
 
     def load(self) -> AppConfig:
         with _CONFIG_LOCK:
@@ -110,7 +150,13 @@ class ConfigStore:
                     raw = {}
             except Exception:
                 raw = {}
-            return _coerce_config(raw)
+            cfg = _coerce_config(raw)
+            # Ensure selected_system_prompts references valid existing templates
+            available = [item["name"] for item in self.list_system_prompts()]
+            if available:
+                valid = [n for n in cfg.selected_system_prompts if n in available]
+                cfg.selected_system_prompts = valid or [available[0]]
+            return cfg
 
     def save(self, cfg: AppConfig) -> AppConfig:
         with _CONFIG_LOCK:
@@ -128,6 +174,10 @@ class ConfigStore:
             current = self.load().to_dict()
             current.update(patch)
             cfg = _coerce_config(current)
+            available = [item["name"] for item in self.list_system_prompts()]
+            if available:
+                valid = [n for n in cfg.selected_system_prompts if n in available]
+                cfg.selected_system_prompts = valid or [available[0]]
             return self.save(cfg)
 
     def add_recent_dir(self, directory: str) -> AppConfig:
@@ -140,23 +190,129 @@ class ConfigStore:
             cfg.last_input_dir = norm
             return self.save(cfg)
 
+    # ---------------- Multi System Prompt Library ----------------
+
+    def list_system_prompts(self) -> list[dict[str, Any]]:
+        self.prompts_dir.mkdir(parents=True, exist_ok=True)
+        files = [
+            p
+            for p in self.prompts_dir.iterdir()
+            if p.is_file()
+            and p.suffix.lower() in (".md", ".txt")
+            and p.name.lower() != OPTIMIZER_PROMPT_FILENAME.lower()
+        ]
+        # Hide legacy system_prompt.md if numbered presets exist
+        names_lower = {p.name.lower() for p in files}
+        if DEFAULT_SYSTEM_PROMPT_FILENAME.lower() in names_lower:
+            files = [p for p in files if p.name.lower() != LEGACY_SYSTEM_PROMPT_FILENAME.lower()]
+        files.sort(key=lambda p: _natural_key(p.name))
+        out: list[dict[str, Any]] = []
+        for p in files:
+            try:
+                content = p.read_text(encoding="utf-8")
+            except Exception:
+                content = ""
+            out.append(
+                {
+                    "name": p.name,
+                    "label": p.stem,
+                    "path": str(p),
+                    "content": content,
+                }
+            )
+        return out
+
+    def read_system_prompt_by_name(self, name: str) -> str:
+        safe = sanitize_prompt_filename(name)
+        path = self.prompts_dir / safe
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+        if safe in self._builtin_snapshots:
+            return self._builtin_snapshots[safe]
+        raise FileNotFoundError(f"系统提示词模板不存在: {safe}")
+
+    def save_system_prompt_by_name(self, name: str, content: str) -> dict[str, Any]:
+        safe = sanitize_prompt_filename(name)
+        self.prompts_dir.mkdir(parents=True, exist_ok=True)
+        path = self.prompts_dir / safe
+        path.write_text(content, encoding="utf-8")
+        return {
+            "name": safe,
+            "label": path.stem,
+            "path": str(path),
+            "content": content,
+        }
+
+    def delete_system_prompt_by_name(self, name: str) -> bool:
+        safe = sanitize_prompt_filename(name)
+        existing = self.list_system_prompts()
+        if len(existing) <= 1:
+            raise ValueError("至少需要保留 1 套系统提示词模板")
+        path = self.prompts_dir / safe
+        if not path.is_file():
+            return False
+        path.unlink()
+        # Clean up config selection if needed
+        cfg = self.load()
+        if safe in cfg.selected_system_prompts:
+            remaining = [n for n in cfg.selected_system_prompts if n != safe]
+            if not remaining:
+                rest = self.list_system_prompts()
+                remaining = [rest[0]["name"]] if rest else []
+            self.update({"selected_system_prompts": remaining})
+        return True
+
+    def reset_default_prompts(self) -> list[dict[str, Any]]:
+        self.prompts_dir.mkdir(parents=True, exist_ok=True)
+        for fname, content in self._builtin_snapshots.items():
+            if fname.lower() == LEGACY_SYSTEM_PROMPT_FILENAME.lower():
+                continue
+            (self.prompts_dir / fname).write_text(content, encoding="utf-8")
+        return self.list_system_prompts()
+
+    # ---------------- Optimizer Prompt ----------------
+
+    def read_optimizer_prompt(self) -> str:
+        path = self.prompts_dir / OPTIMIZER_PROMPT_FILENAME
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+        return self._builtin_snapshots.get(OPTIMIZER_PROMPT_FILENAME, "")
+
+    def write_optimizer_prompt(self, content: str) -> Path:
+        self.prompts_dir.mkdir(parents=True, exist_ok=True)
+        path = self.prompts_dir / OPTIMIZER_PROMPT_FILENAME
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def reset_optimizer_prompt(self) -> str:
+        content = self._builtin_snapshots.get(OPTIMIZER_PROMPT_FILENAME, "")
+        self.write_optimizer_prompt(content)
+        return content
+
+    # ---------------- Legacy single-prompt helpers ----------------
+
     def read_system_prompt(self, cfg: AppConfig | None = None) -> str:
         c = cfg or self.load()
+        if c.selected_system_prompts:
+            try:
+                return self.read_system_prompt_by_name(c.selected_system_prompts[0])
+            except FileNotFoundError:
+                pass
         path = c.resolve_system_prompt_path()
         if path.is_file():
             return path.read_text(encoding="utf-8")
-        return self._default_system_prompt_snapshot
+        return self._builtin_snapshots.get(DEFAULT_SYSTEM_PROMPT_FILENAME, "")
 
     def write_system_prompt(self, text: str, cfg: AppConfig | None = None) -> Path:
         c = cfg or self.load()
-        path = c.resolve_system_prompt_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        return path
+        target_name = (
+            c.selected_system_prompts[0]
+            if c.selected_system_prompts
+            else DEFAULT_SYSTEM_PROMPT_FILENAME
+        )
+        res = self.save_system_prompt_by_name(target_name, text)
+        return Path(res["path"])
 
     def reset_system_prompt(self, cfg: AppConfig | None = None) -> str:
-        text = self._default_system_prompt_snapshot
-        if not text and DEFAULT_SYSTEM_PROMPT_PATH.is_file():
-            text = DEFAULT_SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
-        self.write_system_prompt(text, cfg=cfg)
-        return text
+        self.reset_default_prompts()
+        return self.read_system_prompt(cfg)

@@ -1,9 +1,9 @@
-"""Folder scanner, per-image metadata store, and EN/ZH/JSON/CSV output sync."""
+"""Folder scanner, per-image multi-variant metadata store, and dedicated folder output sync."""
 
 from __future__ import annotations
 
 import csv
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 import json
 from pathlib import Path
@@ -14,6 +14,7 @@ from typing import Any
 
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+_UNSAFE_TAG_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\s]+')
 
 
 def _natural_sort_key(name: str) -> list[Any]:
@@ -22,6 +23,11 @@ def _natural_sort_key(name: str) -> list[Any]:
 
 def _now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _safe_tag(text: str) -> str:
+    cleaned = _UNSAFE_TAG_RE.sub("_", (text or "").strip()).strip("._")
+    return cleaned[:48] or "v"
 
 
 @dataclass
@@ -33,8 +39,10 @@ class ImageItem:
     status: str = "pending"  # pending | running | done | error
     locked: bool = False
     custom_prompt: str = ""
+    optimized_prompts: list[str] = field(default_factory=list)
     prompt_en: str = ""
     prompt_zh: str = ""
+    variants: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
     model: str = ""
     elapsed_sec: float = 0.0
@@ -46,7 +54,7 @@ class ImageItem:
 
 
 class ProjectStore:
-    """Manages an active image directory and its synced output directory."""
+    """Manages an active image directory and its synced per-image output folders."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -104,7 +112,6 @@ class ProjectStore:
             )
             item_out_dir = out_path / folder_name
 
-            # Read sidecar <stem>.txt in input folder as default custom_prompt if not saved in json yet
             sidecar_input_txt = in_path / f"{stem}.txt"
             custom_prompt = str(prev.get("custom_prompt", ""))
             if not custom_prompt and sidecar_input_txt.is_file():
@@ -113,30 +120,64 @@ class ProjectStore:
                 except Exception:
                     pass
 
-            # Prefer per-image subfolder txt files, falling back to legacy flat output txt files
+            optimized_prompts_raw = prev.get("optimized_prompts")
+            optimized_prompts = (
+                [str(x) for x in optimized_prompts_raw if str(x).strip()]
+                if isinstance(optimized_prompts_raw, list)
+                else []
+            )
+
+            variants_raw = prev.get("variants")
+            variants: list[dict[str, Any]] = (
+                [dict(v) for v in variants_raw if isinstance(v, dict)]
+                if isinstance(variants_raw, list)
+                else []
+            )
+
+            # Prefer per-image subfolder txt files for single-variant or legacy fallback
             en_candidates = [item_out_dir / f"{stem}.txt", out_path / f"{stem}.txt"]
             zh_candidates = [item_out_dir / f"{stem}.zh.txt", out_path / f"{stem}.zh.txt"]
             prompt_en = str(prev.get("prompt_en", ""))
             prompt_zh = str(prev.get("prompt_zh", ""))
 
-            for en_file in en_candidates:
-                if en_file.is_file():
-                    try:
-                        disk_en = en_file.read_text(encoding="utf-8").strip()
-                        if disk_en:
-                            prompt_en = disk_en
-                            break
-                    except Exception:
-                        pass
-            for zh_file in zh_candidates:
-                if zh_file.is_file():
-                    try:
-                        disk_zh = zh_file.read_text(encoding="utf-8").strip()
-                        if disk_zh:
-                            prompt_zh = disk_zh
-                            break
-                    except Exception:
-                        pass
+            if len(variants) <= 1:
+                for en_file in en_candidates:
+                    if en_file.is_file():
+                        try:
+                            disk_en = en_file.read_text(encoding="utf-8").strip()
+                            if disk_en:
+                                prompt_en = disk_en
+                                break
+                        except Exception:
+                            pass
+                for zh_file in zh_candidates:
+                    if zh_file.is_file():
+                        try:
+                            disk_zh = zh_file.read_text(encoding="utf-8").strip()
+                            if disk_zh:
+                                prompt_zh = disk_zh
+                                break
+                        except Exception:
+                            pass
+
+            # Backfill single variant if legacy prompt_en exists without variants list
+            if not variants and prompt_en:
+                variants = [
+                    {
+                        "variant_id": "v1",
+                        "label": "默认 #1",
+                        "system_prompt_name": "",
+                        "optimized_user_prompt": optimized_prompts[0] if optimized_prompts else "",
+                        "prompt_en": prompt_en,
+                        "prompt_zh": prompt_zh,
+                        "model": str(prev.get("model", "")),
+                        "elapsed_sec": float(prev.get("elapsed_sec", 0.0) or 0.0),
+                        "updated_at": str(prev.get("updated_at", "")),
+                    }
+                ]
+            elif variants:
+                prompt_en = str(variants[0].get("prompt_en", prompt_en))
+                prompt_zh = str(variants[0].get("prompt_zh", prompt_zh))
 
             status = str(prev.get("status", "pending"))
             if status == "running":
@@ -152,8 +193,10 @@ class ProjectStore:
                 status=status,
                 locked=bool(prev.get("locked", False)),
                 custom_prompt=custom_prompt,
+                optimized_prompts=optimized_prompts,
                 prompt_en=prompt_en,
                 prompt_zh=prompt_zh,
+                variants=variants,
                 error=str(prev.get("error", "")),
                 model=str(prev.get("model", "")),
                 elapsed_sec=float(prev.get("elapsed_sec", 0.0) or 0.0),
@@ -237,6 +280,7 @@ class ProjectStore:
         filename: str,
         *,
         custom_prompt: str | None = None,
+        optimized_prompts: list[str] | None = None,
         locked: bool | None = None,
         prompt_en: str | None = None,
         prompt_zh: str | None = None,
@@ -248,20 +292,52 @@ class ProjectStore:
             changed_output = False
             if custom_prompt is not None:
                 item.custom_prompt = custom_prompt
+            if optimized_prompts is not None:
+                item.optimized_prompts = [str(x).strip() for x in optimized_prompts if str(x).strip()]
             if locked is not None:
                 item.locked = bool(locked)
             if prompt_en is not None:
                 item.prompt_en = prompt_en.strip()
+                if item.variants:
+                    item.variants[0]["prompt_en"] = item.prompt_en
+                    item.variants[0]["updated_at"] = _now_iso()
+                elif item.prompt_en:
+                    item.variants = [
+                        {
+                            "variant_id": "v1",
+                            "label": "默认 #1",
+                            "system_prompt_name": "",
+                            "optimized_user_prompt": item.optimized_prompts[0] if item.optimized_prompts else "",
+                            "prompt_en": item.prompt_en,
+                            "prompt_zh": item.prompt_zh,
+                            "model": item.model,
+                            "elapsed_sec": item.elapsed_sec,
+                            "updated_at": _now_iso(),
+                        }
+                    ]
                 if item.prompt_en and item.status in ("pending", "error"):
                     item.status = "done"
                     item.error = ""
                 changed_output = True
             if prompt_zh is not None:
                 item.prompt_zh = prompt_zh.strip()
+                if item.variants:
+                    item.variants[0]["prompt_zh"] = item.prompt_zh
+                    item.variants[0]["updated_at"] = _now_iso()
                 changed_output = True
             item.updated_at = _now_iso()
             if changed_output:
-                self._write_item_txt_files_locked(item)
+                self._write_item_bundle_locked(item)
+            self._sync_summary_files_locked()
+            return ImageItem(**item.to_dict())
+
+    def save_optimized_prompts(self, filename: str, optimized_prompts: list[str]) -> ImageItem | None:
+        with self._lock:
+            item = self._items.get(filename)
+            if not item:
+                return None
+            item.optimized_prompts = [str(x).strip() for x in optimized_prompts if str(x).strip()]
+            item.updated_at = _now_iso()
             self._sync_summary_files_locked()
             return ImageItem(**item.to_dict())
 
@@ -273,19 +349,117 @@ class ProjectStore:
         prompt_zh: str,
         model: str,
         elapsed_sec: float,
+        system_prompt_name: str = "",
+        optimized_user_prompt: str = "",
+    ) -> ImageItem | None:
+        label = Path(system_prompt_name).stem if system_prompt_name else "默认 #1"
+        variant = {
+            "variant_id": "v1",
+            "label": label,
+            "system_prompt_name": system_prompt_name,
+            "optimized_user_prompt": optimized_user_prompt.strip(),
+            "prompt_en": prompt_en.strip(),
+            "prompt_zh": prompt_zh.strip(),
+            "model": model,
+            "elapsed_sec": elapsed_sec,
+            "updated_at": _now_iso(),
+        }
+        return self.save_variants_result(filename, variants=[variant])
+
+    def save_variants_result(
+        self,
+        filename: str,
+        *,
+        variants: list[dict[str, Any]],
+        optimized_prompts: list[str] | None = None,
     ) -> ImageItem | None:
         with self._lock:
             item = self._items.get(filename)
             if not item:
                 return None
-            item.prompt_en = prompt_en.strip()
-            item.prompt_zh = prompt_zh.strip()
+            cleaned_variants: list[dict[str, Any]] = []
+            total_elapsed = 0.0
+            last_model = ""
+            for idx, v in enumerate(variants, start=1):
+                en = str(v.get("prompt_en", "")).strip()
+                zh = str(v.get("prompt_zh", "")).strip()
+                el = float(v.get("elapsed_sec", 0.0) or 0.0)
+                total_elapsed += el
+                if v.get("model"):
+                    last_model = str(v["model"])
+                cleaned_variants.append(
+                    {
+                        "variant_id": str(v.get("variant_id") or f"v{idx}"),
+                        "label": str(v.get("label") or f"方案 #{idx}"),
+                        "system_prompt_name": str(v.get("system_prompt_name") or ""),
+                        "optimized_user_prompt": str(v.get("optimized_user_prompt") or "").strip(),
+                        "prompt_en": en,
+                        "prompt_zh": zh,
+                        "model": str(v.get("model") or ""),
+                        "elapsed_sec": round(el, 2),
+                        "updated_at": str(v.get("updated_at") or _now_iso()),
+                    }
+                )
+
+            item.variants = cleaned_variants
+            if optimized_prompts is not None:
+                item.optimized_prompts = [str(x).strip() for x in optimized_prompts if str(x).strip()]
+            if cleaned_variants:
+                item.prompt_en = cleaned_variants[0]["prompt_en"]
+                item.prompt_zh = cleaned_variants[0]["prompt_zh"]
             item.status = "done"
             item.error = ""
-            item.model = model
-            item.elapsed_sec = elapsed_sec
+            item.model = last_model or item.model
+            item.elapsed_sec = round(total_elapsed, 2)
             item.updated_at = _now_iso()
-            self._write_item_txt_files_locked(item)
+            self._write_item_bundle_locked(item)
+            self._sync_summary_files_locked()
+            return ImageItem(**item.to_dict())
+
+    def update_variant(
+        self,
+        filename: str,
+        variant_id: str,
+        *,
+        prompt_en: str | None = None,
+        prompt_zh: str | None = None,
+        optimized_user_prompt: str | None = None,
+        model: str | None = None,
+        elapsed_sec: float | None = None,
+    ) -> ImageItem | None:
+        with self._lock:
+            item = self._items.get(filename)
+            if not item:
+                return None
+            target = None
+            for v in item.variants:
+                if v.get("variant_id") == variant_id:
+                    target = v
+                    break
+            if target is None:
+                if item.variants:
+                    target = item.variants[0]
+                else:
+                    return None
+            if prompt_en is not None:
+                target["prompt_en"] = prompt_en.strip()
+            if prompt_zh is not None:
+                target["prompt_zh"] = prompt_zh.strip()
+            if optimized_user_prompt is not None:
+                target["optimized_user_prompt"] = optimized_user_prompt.strip()
+            if model is not None:
+                target["model"] = model
+            if elapsed_sec is not None:
+                target["elapsed_sec"] = round(float(elapsed_sec), 2)
+            target["updated_at"] = _now_iso()
+
+            if item.variants:
+                item.prompt_en = str(item.variants[0].get("prompt_en", ""))
+                item.prompt_zh = str(item.variants[0].get("prompt_zh", ""))
+            item.status = "done" if item.prompt_en else item.status
+            item.error = ""
+            item.updated_at = _now_iso()
+            self._write_item_bundle_locked(item)
             self._sync_summary_files_locked()
             return ImageItem(**item.to_dict())
 
@@ -301,7 +475,13 @@ class ProjectStore:
             folder_name = item.stem
         return self.output_dir / folder_name
 
-    def _write_item_txt_files_locked(self, item: ImageItem) -> None:
+    @staticmethod
+    def _atomic_write_text(path: Path, text: str) -> None:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+
+    def _write_item_bundle_locked(self, item: ImageItem) -> None:
         if not self.output_dir:
             return
         item_dir = self._resolve_item_output_dir_locked(item)
@@ -323,16 +503,32 @@ class ProjectStore:
             if need_copy:
                 shutil.copy2(src_img, dst_img)
 
-        en_file = item_dir / f"{item.stem}.txt"
-        en_tmp = en_file.with_suffix(".txt.tmp")
-        en_tmp.write_text(item.prompt_en + ("\n" if item.prompt_en else ""), encoding="utf-8")
-        en_tmp.replace(en_file)
+        variants = item.variants
+        if len(variants) <= 1:
+            en_text = variants[0]["prompt_en"] if variants else item.prompt_en
+            zh_text = variants[0]["prompt_zh"] if variants else item.prompt_zh
+            user_text = variants[0].get("optimized_user_prompt", "") if variants else ""
 
-        if item.prompt_zh:
-            zh_file = item_dir / f"{item.stem}.zh.txt"
-            zh_tmp = zh_file.with_suffix(".zh.txt.tmp")
-            zh_tmp.write_text(item.prompt_zh + "\n", encoding="utf-8")
-            zh_tmp.replace(zh_file)
+            self._atomic_write_text(item_dir / f"{item.stem}.txt", en_text + ("\n" if en_text else ""))
+            if zh_text:
+                self._atomic_write_text(item_dir / f"{item.stem}.zh.txt", zh_text + "\n")
+            if user_text:
+                self._atomic_write_text(item_dir / f"{item.stem}.user.txt", user_text + "\n")
+        else:
+            for idx, v in enumerate(variants, start=1):
+                tag = _safe_tag(f"{idx:02d}_{v.get('label') or v.get('variant_id') or idx}")
+                en_text = str(v.get("prompt_en") or "")
+                zh_text = str(v.get("prompt_zh") or "")
+                user_text = str(v.get("optimized_user_prompt") or "")
+
+                self._atomic_write_text(
+                    item_dir / f"{item.stem}__{tag}.txt",
+                    en_text + ("\n" if en_text else ""),
+                )
+                if zh_text:
+                    self._atomic_write_text(item_dir / f"{item.stem}__{tag}.zh.txt", zh_text + "\n")
+                if user_text:
+                    self._atomic_write_text(item_dir / f"{item.stem}__{tag}.user.txt", user_text + "\n")
 
         item.output_folder = str(item_dir)
 
@@ -344,18 +540,16 @@ class ProjectStore:
 
         # 1. prompts.json
         json_path = self.output_dir / "prompts.json"
-        json_tmp = json_path.with_suffix(".json.tmp")
         payload = {
             "input_dir": str(self.input_dir or ""),
             "output_dir": str(self.output_dir or ""),
             "updated_at": _now_iso(),
             "items": [i.to_dict() for i in items],
         }
-        json_tmp.write_text(
+        self._atomic_write_text(
+            json_path,
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
         )
-        json_tmp.replace(json_path)
 
         # 2. prompts.csv (UTF-8 with BOM for Windows Excel compatibility)
         csv_path = self.output_dir / "prompts.csv"
@@ -364,7 +558,9 @@ class ProjectStore:
             "filename",
             "status",
             "locked",
+            "variant_count",
             "custom_prompt",
+            "optimized_prompt_1",
             "prompt_en",
             "prompt_zh",
             "model",
@@ -379,6 +575,8 @@ class ProjectStore:
             writer.writeheader()
             for i in items:
                 row = i.to_dict()
+                row["variant_count"] = len(i.variants)
+                row["optimized_prompt_1"] = i.optimized_prompts[0] if i.optimized_prompts else ""
                 writer.writerow({k: row.get(k, "") for k in fieldnames})
         csv_tmp.replace(csv_path)
 
