@@ -12,7 +12,12 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
+try:
+    import pillow_heif  # type: ignore[import-not-found]
+    pillow_heif.register_heif_opener()
+except Exception:
+    pass
 from pydantic import BaseModel
 
 from .config import APP_ROOT, ConfigStore
@@ -341,14 +346,26 @@ def create_app(
             thumb_cache.move_to_end(key)
             return Response(content=cached, media_type="image/jpeg")
 
-        with Image.open(img_path) as img:
-            img = ImageOps.exif_transpose(img)
-            if img.mode != "RGB":
-                img = img.convert("RGB")
-            img.thumbnail((360, 360), Image.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=82, optimize=True)
-            data = buf.getvalue()
+        try:
+            with Image.open(img_path) as img:
+                img = ImageOps.exif_transpose(img)
+                if img.mode != "RGB":
+                    img = img.convert("RGB")
+                img.thumbnail((360, 360), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=82, optimize=True)
+                data = buf.getvalue()
+        except (UnidentifiedImageError, OSError):
+            svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="225" viewBox="0 0 360 225">'
+                '<rect width="360" height="225" fill="#181b24"/>'
+                '<text x="180" y="106" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="14">'
+                '无法解析此图片</text>'
+                '<text x="180" y="130" text-anchor="middle" fill="#64748b" font-family="sans-serif" font-size="11">'
+                '可能为 HEIC/损坏文件</text>'
+                '</svg>'
+            )
+            return Response(content=svg, media_type="image/svg+xml")
 
         thumb_cache[key] = data
         while len(thumb_cache) > thumb_cache_max:
