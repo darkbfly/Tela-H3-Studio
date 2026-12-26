@@ -1,0 +1,350 @@
+"""FastAPI server for the Auto-Prompt local Web workbench."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+import io
+import os
+from pathlib import Path
+import subprocess
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageOps
+from pydantic import BaseModel
+
+from .config import APP_ROOT, ConfigStore
+from .project_store import ProjectStore
+from .queue_manager import QueueManager
+from .strata_client import StrataClient, StrataError
+
+
+STATIC_DIR = APP_ROOT / "static"
+
+
+class LoadProjectRequest(BaseModel):
+    input_dir: str
+    custom_output_dir: str = ""
+
+
+class UpdateItemRequest(BaseModel):
+    custom_prompt: str | None = None
+    locked: bool | None = None
+    prompt_en: str | None = None
+    prompt_zh: str | None = None
+
+
+class SystemPromptRequest(BaseModel):
+    content: str
+
+
+class BatchQueueRequest(BaseModel):
+    mode: str = "pending"  # "pending" | "selected" | "all"
+    filenames: list[str] = []
+    skip_locked: bool = True
+
+
+class SingleQueueRequest(BaseModel):
+    filename: str
+    action: str = "generate"  # "generate" | "refine"
+    instruction: str = ""
+
+
+class PickFolderRequest(BaseModel):
+    initial_dir: str = ""
+
+
+def _pick_folder_windows(initial_dir: str = "") -> str:
+    """Open native Windows FolderBrowserDialog and return selected path (or empty string)."""
+    if os.name != "nt":
+        return ""
+    init = (initial_dir or "").replace("'", "''")
+    ps_script = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$f = New-Object System.Windows.Forms.Form; "
+        "$f.TopMost = $true; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(-32000,-32000); "
+        "$f.ShowInTaskbar = $false; $f.Show(); "
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        "$d.Description = '选择包含图片的文件夹'; "
+        "$d.ShowNewFolderButton = $true; "
+        + (f"if (Test-Path '{init}') {{ $d.SelectedPath = '{init}' }}; " if init else "")
+        + "$res = $d.ShowDialog($f); $f.Close(); "
+        "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
+    )
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    return (proc.stdout or "").strip()
+
+
+def create_app(
+    *,
+    config_store: ConfigStore | None = None,
+    project_store: ProjectStore | None = None,
+    strata_client: StrataClient | None = None,
+) -> FastAPI:
+    cfg_store = config_store or ConfigStore()
+    proj_store = project_store or ProjectStore()
+    strata = strata_client or StrataClient()
+    queue_mgr = QueueManager(
+        config_store=cfg_store,
+        project_store=proj_store,
+        strata_client=strata,
+    )
+
+    # Bounded in-memory thumbnail cache: (path, mtime_ns) -> jpeg bytes
+    thumb_cache: OrderedDict[tuple[str, int], bytes] = OrderedDict()
+    thumb_cache_max = 256
+
+    # Auto-load last input folder if it still exists
+    initial_cfg = cfg_store.load()
+    if initial_cfg.last_input_dir and Path(initial_cfg.last_input_dir).is_dir():
+        try:
+            proj_store.load_folder(
+                initial_cfg.last_input_dir,
+                output_subdir_name=initial_cfg.output_subdir_name,
+                custom_output_dir=initial_cfg.custom_output_dir,
+            )
+        except Exception:
+            pass
+
+    app = FastAPI(title="Auto-Prompt H3 Workbench", version="0.1.0")
+    app.state.config_store = cfg_store
+    app.state.project_store = proj_store
+    app.state.strata_client = strata
+    app.state.queue_manager = queue_mgr
+
+    @app.get("/")
+    def index() -> FileResponse:
+        index_html = STATIC_DIR / "index.html"
+        if not index_html.is_file():
+            raise HTTPException(status_code=500, detail="前端文件 static/index.html 缺失")
+        return FileResponse(index_html, headers={"Cache-Control": "no-store"})
+
+    # ---------------- Config & System Prompt ----------------
+
+    @app.get("/api/config")
+    def get_config() -> dict[str, Any]:
+        return cfg_store.load().to_dict()
+
+    @app.put("/api/config")
+    def put_config(patch: dict[str, Any]) -> dict[str, Any]:
+        cfg = cfg_store.update(patch)
+        return cfg.to_dict()
+
+    @app.get("/api/system-prompt")
+    def get_system_prompt() -> dict[str, Any]:
+        cfg = cfg_store.load()
+        return {
+            "path": str(cfg.resolve_system_prompt_path()),
+            "content": cfg_store.read_system_prompt(cfg),
+        }
+
+    @app.put("/api/system-prompt")
+    def put_system_prompt(body: SystemPromptRequest) -> dict[str, Any]:
+        cfg = cfg_store.load()
+        saved_path = cfg_store.write_system_prompt(body.content, cfg)
+        return {"ok": True, "path": str(saved_path)}
+
+    @app.post("/api/system-prompt/reset")
+    def reset_system_prompt() -> dict[str, Any]:
+        cfg = cfg_store.load()
+        content = cfg_store.reset_system_prompt(cfg)
+        return {"ok": True, "content": content}
+
+    # ---------------- Folder & Project ----------------
+
+    @app.post("/api/pick-folder")
+    def pick_folder(body: PickFolderRequest) -> dict[str, Any]:
+        selected = _pick_folder_windows(body.initial_dir)
+        return {"path": selected}
+
+    @app.post("/api/project/load")
+    def load_project(body: LoadProjectRequest) -> dict[str, Any]:
+        cfg = cfg_store.load()
+        try:
+            summary = proj_store.load_folder(
+                body.input_dir,
+                output_subdir_name=cfg.output_subdir_name,
+                custom_output_dir=body.custom_output_dir,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        cfg_store.add_recent_dir(summary["input_dir"])
+        if body.custom_output_dir != cfg.custom_output_dir:
+            cfg_store.update({"custom_output_dir": body.custom_output_dir})
+        return summary
+
+    @app.get("/api/project")
+    def get_project() -> dict[str, Any]:
+        return proj_store.get_project_summary()
+
+    @app.post("/api/open-output-dir")
+    def open_output_dir() -> dict[str, Any]:
+        out_dir = proj_store.output_dir
+        if not out_dir:
+            raise HTTPException(status_code=400, detail="请先加载图片文件夹")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(str(out_dir))  # type: ignore[attr-defined]
+        return {"ok": True, "output_dir": str(out_dir)}
+
+    # ---------------- Items ----------------
+
+    @app.get("/api/items")
+    def list_items(
+        status: str = Query("all"),
+        q: str = Query(""),
+    ) -> dict[str, Any]:
+        summary = proj_store.get_project_summary()
+        return {
+            "input_dir": summary["input_dir"],
+            "output_dir": summary["output_dir"],
+            "counts": summary["counts"],
+            "items": proj_store.list_items(status=status, query=q),
+        }
+
+    @app.get("/api/items/{filename:path}")
+    def get_item(filename: str) -> dict[str, Any]:
+        item = proj_store.get_item(filename)
+        if not item:
+            raise HTTPException(status_code=404, detail=f"未找到图片: {filename}")
+        return item.to_dict()
+
+    @app.patch("/api/items/{filename:path}")
+    def patch_item(filename: str, body: UpdateItemRequest) -> dict[str, Any]:
+        updated = proj_store.update_item(
+            filename,
+            custom_prompt=body.custom_prompt,
+            locked=body.locked,
+            prompt_en=body.prompt_en,
+            prompt_zh=body.prompt_zh,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"未找到图片: {filename}")
+        return updated.to_dict()
+
+    # ---------------- Media (Thumb & Full Image) ----------------
+
+    @app.get("/api/thumb/{filename:path}")
+    def get_thumb(filename: str) -> Response:
+        img_path = proj_store.get_image_path(filename)
+        if not img_path:
+            raise HTTPException(status_code=404, detail="图片不存在")
+        key = (str(img_path), img_path.stat().st_mtime_ns)
+        cached = thumb_cache.get(key)
+        if cached is not None:
+            thumb_cache.move_to_end(key)
+            return Response(content=cached, media_type="image/jpeg")
+
+        with Image.open(img_path) as img:
+            img = ImageOps.exif_transpose(img)
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            img.thumbnail((360, 360), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=82, optimize=True)
+            data = buf.getvalue()
+
+        thumb_cache[key] = data
+        while len(thumb_cache) > thumb_cache_max:
+            thumb_cache.popitem(last=False)
+        return Response(content=data, media_type="image/jpeg")
+
+    @app.get("/api/image/{filename:path}")
+    def get_image(filename: str) -> FileResponse:
+        img_path = proj_store.get_image_path(filename)
+        if not img_path:
+            raise HTTPException(status_code=404, detail="图片不存在")
+        return FileResponse(img_path)
+
+    # ---------------- Strata Control ----------------
+
+    @app.get("/api/strata/status")
+    def strata_status() -> dict[str, Any]:
+        cfg = cfg_store.load()
+        return strata.check_health(cfg, timeout=2.5)
+
+    @app.post("/api/strata/start")
+    def strata_start() -> dict[str, Any]:
+        cfg = cfg_store.load()
+        try:
+            return strata.start_strata(cfg)
+        except StrataError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/strata/stop")
+    def strata_stop() -> dict[str, Any]:
+        cfg = cfg_store.load()
+        return strata.stop_strata(cfg)
+
+    # ---------------- Queue Control ----------------
+
+    @app.get("/api/queue/status")
+    def queue_status() -> dict[str, Any]:
+        return queue_mgr.get_status()
+
+    @app.post("/api/queue/start-batch")
+    def queue_start_batch(body: BatchQueueRequest) -> dict[str, Any]:
+        if not proj_store.is_loaded():
+            raise HTTPException(status_code=400, detail="请先加载图片文件夹")
+
+        mode = (body.mode or "pending").strip().lower()
+        if mode == "selected":
+            targets = body.filenames
+            skip_done = False
+        elif mode == "all":
+            targets = [i["filename"] for i in proj_store.list_items(status="all")]
+            skip_done = False
+        else:
+            targets = [
+                i["filename"]
+                for i in proj_store.list_items(status="all")
+                if i["status"] in ("pending", "error")
+            ]
+            skip_done = True
+
+        if not targets:
+            raise HTTPException(status_code=400, detail="没有符合条件的待处理图片")
+
+        return queue_mgr.enqueue_batch(
+            targets,
+            skip_locked=body.skip_locked,
+            skip_done=skip_done,
+        )
+
+    @app.post("/api/queue/single")
+    def queue_single(body: SingleQueueRequest) -> dict[str, Any]:
+        if not proj_store.is_loaded():
+            raise HTTPException(status_code=400, detail="请先加载图片文件夹")
+        try:
+            return queue_mgr.enqueue_single(
+                body.filename,
+                action=body.action,
+                instruction=body.instruction,
+                front=True,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/queue/pause")
+    def queue_pause() -> dict[str, Any]:
+        return queue_mgr.pause()
+
+    @app.post("/api/queue/resume")
+    def queue_resume() -> dict[str, Any]:
+        return queue_mgr.resume()
+
+    @app.post("/api/queue/stop")
+    def queue_stop() -> dict[str, Any]:
+        return queue_mgr.stop()
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    return app

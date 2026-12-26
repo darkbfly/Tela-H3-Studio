@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Auto-Prompt · H3 批量看图写词工作台</title>
+  <link rel="stylesheet" href="/static/style.css?v=1" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">H3</span>
+        <div>
+          <h1>Auto-Prompt 看图写词工作台</h1>
+          <span class="brand-sub">Strata 本机视觉模型 → MiniMax-H3（I2VA）双语提示词</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="strata-pill" id="strataPill" title="本机 Strata AI 服务状态">
+          <span class="dot" id="strataDot"></span>
+          <span id="strataStatusText">检测 Strata 中...</span>
+        </div>
+        <button class="btn btn-sm" id="btnStrataStart" title="启动 start_strata_gguf_vision.bat">启动 Strata</button>
+        <button class="btn btn-sm btn-danger-ghost" id="btnStrataStop" title="关闭 Strata 释放显存">关闭释显存</button>
+        <div class="divider-v"></div>
+        <button class="btn btn-sm btn-primary-ghost" id="btnOpenSettings">⚙ 系统提示词 &amp; 设置</button>
+        <button class="btn btn-sm" id="btnOpenOutput">📂 打开输出目录</button>
+      </div>
+    </header>
+
+    <!-- Folder & Global Prompt Bar -->
+    <section class="control-bar">
+      <div class="folder-row">
+        <label class="field-label" for="inputDir">图片目录</label>
+        <input type="text" id="inputDir" class="input-text flex-1" placeholder="输入或选择包含图片的本地文件夹路径..." list="recentDirsList" />
+        <datalist id="recentDirsList"></datalist>
+        <button class="btn" id="btnPickFolder">📁 选择文件夹</button>
+        <button class="btn btn-primary" id="btnLoadFolder">加载 / 刷新</button>
+        <span class="output-hint" id="outputDirHint"></span>
+      </div>
+
+      <div class="global-prompt-row">
+        <label class="field-label" for="globalPromptQuick">全局文字词</label>
+        <input type="text" id="globalPromptQuick" class="input-text flex-1" placeholder="可选：所有图片共用的通用要求（例如：电影质感、镜头缓慢推进、保留自然环境音；留空则由 AI 自主发挥）" />
+        <select id="customPromptMode" class="input-select" title="当图片设置了专属限定词时，如何与全局文字词合并">
+          <option value="append">单图词：追加到全局词</option>
+          <option value="override">单图词：覆盖全局词</option>
+        </select>
+        <label class="checkbox-inline" title="批量队列全部完成后自动关闭 Strata 释放显存">
+          <input type="checkbox" id="chkAutoStopStrata" />
+          <span>跑完自动释显存</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Filter & Batch Queue Bar -->
+    <section class="toolbar">
+      <div class="filter-pills" id="filterPills">
+        <button class="pill active" data-status="all">全部 <span class="cnt" id="cntAll">0</span></button>
+        <button class="pill" data-status="pending">未生成 <span class="cnt" id="cntPending">0</span></button>
+        <button class="pill" data-status="done">已生成 <span class="cnt" id="cntDone">0</span></button>
+        <button class="pill" data-status="locked">已锁定 <span class="cnt" id="cntLocked">0</span></button>
+        <button class="pill" data-status="error">失败 <span class="cnt" id="cntError">0</span></button>
+      </div>
+
+      <div class="search-wrap">
+        <input type="text" id="searchInput" class="input-text input-sm" placeholder="筛选文件名或限定词..." />
+      </div>
+
+      <div class="batch-actions">
+        <button class="btn btn-sm" id="btnSelectVisible">全选当前</button>
+        <button class="btn btn-sm" id="btnClearSelect">取消勾选 (<span id="selectedCount">0</span>)</button>
+        <div class="divider-v"></div>
+        <button class="btn btn-sm btn-primary" id="btnRunPending">▶ 批量生成未完成</button>
+        <button class="btn btn-sm btn-accent" id="btnRunSelected">↻ 重跑已勾选</button>
+        <button class="btn btn-sm hidden" id="btnQueuePause">⏸ 暂停</button>
+        <button class="btn btn-sm btn-primary hidden" id="btnQueueResume">▶ 继续</button>
+        <button class="btn btn-sm btn-danger hidden" id="btnQueueStop">⏹ 停止队列</button>
+      </div>
+    </section>
+
+    <!-- Live Queue Progress Bar -->
+    <section class="queue-strip hidden" id="queueStrip">
+      <div class="queue-strip-top">
+        <div class="queue-info">
+          <span class="spinner" id="queueSpinner"></span>
+          <strong id="queueSummaryText">队列空闲</strong>
+        </div>
+        <div class="queue-meta">
+          <span id="queueProgressText">0 / 0</span>
+          <button class="btn-link" id="btnToggleLogs">查看日志</button>
+        </div>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="queueProgressBar" style="width: 0%"></div>
+      </div>
+      <pre class="queue-logs hidden" id="queueLogs"></pre>
+    </section>
+
+    <!-- Main Split Workspace -->
+    <main class="workspace">
+      <!-- Left: Thumbnail Grid -->
+      <section class="grid-pane" id="gridPane">
+        <div class="empty-state" id="emptyState">
+          <div class="empty-icon">🖼️</div>
+          <h3>尚未加载图片文件夹</h3>
+          <p>点击上方「选择文件夹」或粘贴本地图片目录，即可浏览缩略图、按状态筛选并针对单张图片写专属限定词。</p>
+        </div>
+        <div class="image-grid" id="imageGrid"></div>
+      </section>
+
+      <!-- Right: Single-Image Refinement Panel -->
+      <aside class="detail-pane" id="detailPane">
+        <div class="detail-empty" id="detailEmpty">
+          <p>点击左侧任意图片，在这里查看原图、编写该图专属限定词、手改或二次微调 H3 提示词。</p>
+        </div>
+
+        <div class="detail-content hidden" id="detailContent">
+          <div class="detail-header">
+            <div class="detail-title-wrap">
+              <h2 id="detailFilename" title=""></h2>
+              <span class="detail-meta" id="detailMeta"></span>
+            </div>
+            <button class="btn btn-sm" id="btnToggleLock" title="锁定后批量重跑将自动跳过此图">🔓 未锁定</button>
+          </div>
+
+          <div class="preview-box" id="previewBox" title="点击放大查看原图">
+            <img id="detailPreviewImg" alt="preview" />
+          </div>
+
+          <div class="error-banner hidden" id="detailErrorBanner"></div>
+
+          <!-- Per-image Custom Constraint -->
+          <div class="panel-block">
+            <div class="block-head">
+              <label for="detailCustomPrompt">该图专属限定词（排队中修改也会实时生效）</label>
+              <span class="badge-subtle" id="detailModeBadge">追加到全局词</span>
+            </div>
+            <textarea id="detailCustomPrompt" rows="3" placeholder="例如：镜头缓慢推进，人物微微抬头微笑，风吹动发丝，背景建筑保持静止，无背景音乐..."></textarea>
+            <div class="block-actions">
+              <button class="btn btn-sm" id="btnSaveCustom">💾 保存限定词</button>
+              <button class="btn btn-sm btn-primary" id="btnRegenSingle">⚡ 单张重新生成</button>
+            </div>
+          </div>
+
+          <!-- Iterative AI Refinement -->
+          <div class="panel-block">
+            <div class="block-head">
+              <label for="detailRefineInput">基于当前提示词二次微调</label>
+              <span class="hint-text">结合原图 + 现有英文词改写</span>
+            </div>
+            <div class="refine-row">
+              <input type="text" id="detailRefineInput" class="input-text flex-1" placeholder="输入修改意见，如：镜头再慢一点、去掉背景音乐、加强风声细节..." />
+              <button class="btn btn-sm btn-accent" id="btnRefineSingle">✨ AI 微调</button>
+            </div>
+          </div>
+
+          <!-- English H3 Prompt -->
+          <div class="panel-block">
+            <div class="block-head">
+              <label for="detailPromptEn">英文 H3 提示词（已自动剥离 &lt;think&gt;，保存至 .txt）</label>
+              <div class="head-btns">
+                <button class="btn btn-xs" id="btnCopyEn">📋 复制英文</button>
+                <button class="btn btn-xs btn-primary-ghost" id="btnSaveEn">💾 保存手改</button>
+              </div>
+            </div>
+            <textarea id="detailPromptEn" class="mono-area" rows="8" placeholder="生成后显示标准 MiniMax-H3 I2VA 英文提示词..."></textarea>
+          </div>
+
+          <!-- Chinese Translation -->
+          <div class="panel-block">
+            <div class="block-head">
+              <label for="detailPromptZh">中文对照翻译（保存至 .zh.txt，方便审阅）</label>
+              <button class="btn btn-xs btn-primary-ghost" id="btnSaveZh">💾 保存手改</button>
+            </div>
+            <textarea id="detailPromptZh" rows="6" placeholder="生成后显示中文对照翻译..."></textarea>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Settings & System Prompt Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <h2>⚙ 系统提示词 &amp; Strata 设置</h2>
+        <button class="btn-icon" id="btnCloseSettings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-grid">
+          <div class="form-group">
+            <label for="cfgStrataUrl">Strata API 地址</label>
+            <input type="text" id="cfgStrataUrl" class="input-text" />
+          </div>
+          <div class="form-group">
+            <label for="cfgStrataBat">Strata 启动脚本 (.bat)</label>
+            <input type="text" id="cfgStrataBat" class="input-text" />
+          </div>
+          <div class="form-group">
+            <label for="cfgStrataModel">指定模型名（留空自动探测）</label>
+            <input type="text" id="cfgStrataModel" class="input-text" placeholder="留空自动读取 /v1/models" />
+          </div>
+          <div class="form-group">
+            <label for="cfgOutputSubdir">默认输出子目录名</label>
+            <input type="text" id="cfgOutputSubdir" class="input-text" />
+          </div>
+          <div class="form-group">
+            <label for="cfgMaxSide">送图最大边长 (px)</label>
+            <input type="number" id="cfgMaxSide" class="input-text" min="256" max="4096" step="64" />
+          </div>
+          <div class="form-group">
+            <label for="cfgTemp">采样温度 (Temperature)</label>
+            <input type="number" id="cfgTemp" class="input-text" min="0" max="2" step="0.05" />
+          </div>
+          <div class="form-group">
+            <label for="cfgMaxTokens">最大生成 Token</label>
+            <input type="number" id="cfgMaxTokens" class="input-text" min="256" max="16384" step="100" />
+          </div>
+          <div class="form-group checkbox-group">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="cfgAutoStart" />
+              <span>生成时若 Strata 未启动则自动拉起</span>
+            </label>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="cfgAutoStop" />
+              <span>批量队列完成后自动关闭 Strata 释放显存</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="panel-block" style="margin-top: 14px;">
+          <div class="block-head">
+            <label for="cfgSystemPrompt">系统提示词（<span id="sysPromptPathLabel">prompts/system_prompt.md</span>）</label>
+            <button class="btn btn-xs" id="btnResetSysPrompt">↺ 恢复默认官方 H3 模板</button>
+          </div>
+          <textarea id="cfgSystemPrompt" class="mono-area" rows="13"></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="btnCancelSettings">取消</button>
+        <button class="btn btn-primary" id="btnSaveSettings">保存全部设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox hidden" id="lightbox">
+    <img id="lightboxImg" alt="full preview" />
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/static/app.js?v=1"></script>
+</body>
+</html>
