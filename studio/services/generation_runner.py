@@ -1674,7 +1674,13 @@ def _execute_planned_tela_cmds(
             sig_note = f"，σ={dp_sig:g}" if dp_sig is not None else ""
             if tasks is not None:
                 tasks.log(f"▶ [双采阶段 1/2] 正在执行一采（截断于第 {dp_s} 步{sig_note}，输出中间潜空间）...")
-            rc = tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
+            serve_rc = TELA_SERVE.try_run_render_cmd(
+                plan["cmd"],
+                cfg=app_attr("load_config", load_config)(),
+                log_cb=tasks.log if tasks is not None else None,
+                cancel_cb=(lambda: bool(getattr(tasks, "cancel_flag", False))) if tasks is not None else None,
+            )
+            rc = serve_rc if serve_rc is not None else tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
             if rc == 0 and dual_pass_latent_p.is_file():
                 if tasks is not None:
                     tasks.log(
@@ -1695,7 +1701,13 @@ def _execute_planned_tela_cmds(
         elif post_upscale_cmd and stage2_tmp_p is not None:
             if stage1_log and tasks is not None:
                 tasks.log(stage1_log)
-            rc = tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
+            serve_rc = TELA_SERVE.try_run_render_cmd(
+                plan["cmd"],
+                cfg=app_attr("load_config", load_config)(),
+                log_cb=tasks.log if tasks is not None else None,
+                cancel_cb=(lambda: bool(getattr(tasks, "cancel_flag", False))) if tasks is not None else None,
+            )
+            rc = serve_rc if serve_rc is not None else tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
             if rc == 0 and _is_readable_nonempty_file(stage2_tmp_p):
                 stage1_completed = True
                 if stage2_log and tasks is not None:
