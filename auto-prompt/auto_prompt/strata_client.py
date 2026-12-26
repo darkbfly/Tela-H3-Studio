@@ -27,6 +27,24 @@ _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"<think>.*", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"^\s*```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL)
 _IDEA_MARKER_RE = re.compile(r"===\s*IDEA[_\s-]*(\d+)\s*===", re.IGNORECASE)
+_EN_MARKER_RE = re.compile(
+    r"===\s*(?:H3_PROMPT_EN|PROMPT_EN|ENGLISH(?:_PROMPT)?|EN)\s*===",
+    re.IGNORECASE,
+)
+_ZH_MARKER_RE = re.compile(
+    r"===\s*(?:TRANSLATION_ZH|H3_PROMPT_ZH|PROMPT_ZH|CHINESE(?:_TRANSLATION)?|ZH)\s*===",
+    re.IGNORECASE,
+)
+_RESIDUAL_MARKER_RE = re.compile(r"===\s*[A-Z0-9_\- ]{2,32}\s*===", re.IGNORECASE)
+_DIALOGUE_TAG_RE = re.compile(r"<d>.*?</d>", re.DOTALL | re.IGNORECASE)
+_QUOTED_TEXT_RE = re.compile(r'"[^"\n]*"')
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+
+REQUIRED_H3_SECTIONS: tuple[str, ...] = (
+    "integrated_multimodal_description:",
+    "overall_soundscape:",
+    "non_diegetic_music:",
+)
 
 
 class StrataError(RuntimeError):
@@ -40,6 +58,12 @@ class GenerationResult:
     raw_response: str
     model: str
     elapsed_sec: float
+    finish_reason: str = ""
+    warnings: list[str] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.warnings is None:
+            self.warnings = []
 
 
 @dataclass
@@ -71,30 +95,30 @@ def _unwrap_fence(section: str) -> str:
 
 
 def parse_bilingual_output(raw_text: str) -> tuple[str, str]:
-    """Extract (prompt_en, prompt_zh) from delimited model output."""
+    """Extract (prompt_en, prompt_zh) from delimited model output, tolerating marker variants."""
     cleaned = strip_thinking_and_fences(raw_text)
     if not cleaned:
         return "", ""
 
-    en_idx = cleaned.find(EN_MARKER)
-    zh_idx = cleaned.find(ZH_MARKER)
+    en_match = _EN_MARKER_RE.search(cleaned)
+    zh_match = _ZH_MARKER_RE.search(cleaned)
 
-    if en_idx != -1 and zh_idx != -1:
-        if en_idx < zh_idx:
-            en_part = cleaned[en_idx + len(EN_MARKER) : zh_idx]
-            zh_part = cleaned[zh_idx + len(ZH_MARKER) :]
+    if en_match and zh_match:
+        if en_match.start() < zh_match.start():
+            en_part = cleaned[en_match.end() : zh_match.start()]
+            zh_part = cleaned[zh_match.end() :]
         else:
-            zh_part = cleaned[zh_idx + len(ZH_MARKER) : en_idx]
-            en_part = cleaned[en_idx + len(EN_MARKER) :]
+            zh_part = cleaned[zh_match.end() : en_match.start()]
+            en_part = cleaned[en_match.end() :]
         return _unwrap_fence(en_part), _unwrap_fence(zh_part)
 
-    if en_idx != -1:
-        en_part = cleaned[en_idx + len(EN_MARKER) :]
+    if en_match:
+        en_part = cleaned[en_match.end() :]
         return _unwrap_fence(en_part), ""
 
-    if zh_idx != -1:
-        en_part = cleaned[:zh_idx]
-        zh_part = cleaned[zh_idx + len(ZH_MARKER) :]
+    if zh_match:
+        en_part = cleaned[: zh_match.start()]
+        zh_part = cleaned[zh_match.end() :]
         return _unwrap_fence(en_part), _unwrap_fence(zh_part)
 
     fallback_split = re.split(
@@ -107,6 +131,40 @@ def parse_bilingual_output(raw_text: str) -> tuple[str, str]:
         return _unwrap_fence(fallback_split[0]), _unwrap_fence(fallback_split[1])
 
     return cleaned, ""
+
+
+def validate_h3_prompt(prompt_en: str, finish_reason: str = "") -> list[str]:
+    """Run MiniMax-H3 I2VA format health checks and return list of warning messages."""
+    warnings: list[str] = []
+    text = (prompt_en or "").strip()
+
+    if (finish_reason or "").strip().lower() == "length":
+        warnings.append("输出达到 max_tokens 上限，可能被截断")
+
+    if not text:
+        warnings.append("英文 H3 提示词为空")
+        return warnings
+
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    if "<Picture 1>" not in first_line or "0.00" not in first_line:
+        warnings.append("首行缺少标准 I2VA 首帧对齐行（<Picture 1> / 0.00）")
+
+    lower_text = text.lower()
+    missing = [sec for sec in REQUIRED_H3_SECTIONS if sec not in lower_text]
+    if missing:
+        warnings.append(f"缺少必需段头: {', '.join(missing)}")
+
+    if _RESIDUAL_MARKER_RE.search(text):
+        warnings.append("英文区混入残余分隔符标记")
+
+    # Strip dialogue <d>...</d> and quoted on-screen text "..." before checking leaked Chinese prose
+    stripped = _DIALOGUE_TAG_RE.sub("", text)
+    stripped = _QUOTED_TEXT_RE.sub("", stripped)
+    cjk_count = len(_CJK_CHAR_RE.findall(stripped))
+    if cjk_count >= 8:
+        warnings.append(f"英文区疑似混入中文内容（检测到 {cjk_count} 个汉字）")
+
+    return warnings
 
 
 def parse_optimized_ideas(raw_text: str, expected_count: int = 1) -> list[str]:
@@ -458,7 +516,8 @@ class StrataClient:
         user_text: str,
         model_override: str = "",
         temperature_override: float | None = None,
-    ) -> tuple[str, str, float]:
+        max_tokens_override: int | None = None,
+    ) -> tuple[str, str, float, str]:
         t0 = time.monotonic()
         model_name = (model_override or cfg.strata_model or "").strip()
         if not model_name:
@@ -476,7 +535,7 @@ class StrataClient:
         payload: dict[str, Any] = {
             "model": model_name,
             "temperature": cfg.temperature if temperature_override is None else temperature_override,
-            "max_tokens": cfg.max_tokens,
+            "max_tokens": cfg.max_tokens if max_tokens_override is None else max_tokens_override,
             "stream": False,
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -505,6 +564,7 @@ class StrataClient:
             choices = data.get("choices") or []
             if not choices:
                 raise StrataError(f"Strata 响应缺少 choices 字段: {str(data)[:300]}")
+            finish_reason = str(choices[0].get("finish_reason") or "")
             msg = choices[0].get("message") or {}
             content = msg.get("content")
             if isinstance(content, list):
@@ -522,7 +582,7 @@ class StrataClient:
             raise StrataError(f"解析 Strata 响应 JSON 失败: {exc}") from exc
 
         elapsed = round(time.monotonic() - t0, 2)
-        return raw_text, model_name, elapsed
+        return raw_text, model_name, elapsed, finish_reason
 
     def optimize_user_prompts(
         self,
@@ -536,7 +596,7 @@ class StrataClient:
     ) -> OptimizationResult:
         """Stage 1: Ask vision model to craft 1..N vivid, image-grounded user prompts."""
         temp = max(cfg.temperature, 0.45 if count > 1 else 0.35)
-        raw_text, model_name, elapsed = self._call_vision_chat(
+        raw_text, model_name, elapsed, _ = self._call_vision_chat(
             cfg=cfg,
             system_prompt=optimizer_system_prompt,
             image_path=image_path,
@@ -562,23 +622,28 @@ class StrataClient:
         image_path: Path,
         user_text: str,
         model_override: str = "",
+        max_tokens_override: int | None = None,
     ) -> GenerationResult:
         """Stage 2: Call Strata vision endpoint and parse EN + ZH MiniMax-H3 prompts."""
-        raw_text, model_name, elapsed = self._call_vision_chat(
+        raw_text, model_name, elapsed, finish_reason = self._call_vision_chat(
             cfg=cfg,
             system_prompt=system_prompt,
             image_path=image_path,
             user_text=user_text,
             model_override=model_override,
+            max_tokens_override=max_tokens_override,
         )
         prompt_en, prompt_zh = parse_bilingual_output(raw_text)
         if not prompt_en:
             raise StrataError("模型返回内容为空（或在剥离思考过程后无有效提示词）。")
 
+        warnings = validate_h3_prompt(prompt_en, finish_reason=finish_reason)
         return GenerationResult(
             prompt_en=prompt_en,
             prompt_zh=prompt_zh,
             raw_response=raw_text,
             model=model_name,
             elapsed_sec=elapsed,
+            finish_reason=finish_reason,
+            warnings=warnings,
         )

@@ -4,7 +4,7 @@
     systemPrompts: [],
     optimizerPrompt: "",
     items: [],
-    counts: { total: 0, pending: 0, running: 0, done: 0, error: 0, locked: 0 },
+    counts: { total: 0, pending: 0, running: 0, done: 0, warning: 0, error: 0, locked: 0 },
     inputDir: "",
     outputDir: "",
     filterStatus: "all",
@@ -221,6 +221,7 @@
     $("cntAll").textContent = state.counts.total || 0;
     $("cntPending").textContent = state.counts.pending || 0;
     $("cntDone").textContent = state.counts.done || 0;
+    $("cntWarning").textContent = state.counts.warning || 0;
     $("cntLocked").textContent = state.counts.locked || 0;
     $("cntError").textContent = state.counts.error || 0;
     $("selectedCount").textContent = state.selectedSet.size;
@@ -255,6 +256,10 @@
         const lockBadge = item.locked ? `<span class="status-tag locked">🔒</span>` : "";
         const vCount = (item.variants || []).length;
         const varBadge = vCount > 1 ? `<span class="status-tag variants">×${vCount}</span>` : "";
+        const warnList = item.warnings || [];
+        const warnBadge = warnList.length
+          ? `<span class="status-tag warn" title="${escapeHtml(warnList.join("；"))}">⚠</span>`
+          : "";
         const customLine = item.custom_prompt
           ? `<div class="card-custom-tag" title="${escapeHtml(item.custom_prompt)}">✎ ${escapeHtml(item.custom_prompt)}</div>`
           : "";
@@ -269,6 +274,7 @@
               <input type="checkbox" class="card-check" data-check="${escapeHtml(item.filename)}" ${checked} />
               <div class="card-badges">
                 ${lockBadge}
+                ${warnBadge}
                 ${varBadge}
                 <span class="status-tag ${item.status}">${statusLabel(item.status)}</span>
               </div>
@@ -387,6 +393,16 @@
           })
           .join("")
       : `<span class="hint-text">尚未生成 H3 提示词</span>`;
+
+    // Show variant's H3 format check warnings if any
+    const warnBanner = $("detailWarningBanner");
+    const vWarns = activeV ? activeV.warnings || [] : item.warnings || [];
+    if (vWarns.length) {
+      warnBanner.textContent = `⚠ H3 格式体检告警：${vWarns.join("；")}`;
+      warnBanner.classList.remove("hidden");
+    } else {
+      warnBanner.classList.add("hidden");
+    }
 
     // Show variant's used optimized user prompt if present
     const usedOpt = activeV && activeV.optimized_user_prompt ? activeV.optimized_user_prompt : "";
@@ -538,9 +554,10 @@
     $("cfgOutputSubdir").value = cfg.output_subdir_name || "_h3_prompts";
     $("cfgMaxSide").value = cfg.max_image_side || 1280;
     $("cfgTemp").value = cfg.temperature ?? 0.25;
-    $("cfgMaxTokens").value = cfg.max_tokens || 3500;
+    $("cfgMaxTokens").value = cfg.max_tokens || 8192;
     $("cfgAutoStart").checked = Boolean(cfg.auto_start_strata);
     $("cfgAutoStop").checked = Boolean(cfg.auto_stop_strata_after_batch);
+    $("cfgAutoRetry").checked = cfg.auto_retry_on_format_warning !== false;
 
     syncModalPromptSelect((cfg.selected_system_prompts || [])[0] || "");
     $("cfgOptimizerPrompt").value = state.optimizerPrompt || "";
@@ -556,9 +573,10 @@
         output_subdir_name: $("cfgOutputSubdir").value.trim() || "_h3_prompts",
         max_image_side: Number($("cfgMaxSide").value) || 1280,
         temperature: Number($("cfgTemp").value),
-        max_tokens: Number($("cfgMaxTokens").value) || 3500,
+        max_tokens: Number($("cfgMaxTokens").value) || 8192,
         auto_start_strata: $("cfgAutoStart").checked,
         auto_stop_strata_after_batch: $("cfgAutoStop").checked,
+        auto_retry_on_format_warning: $("cfgAutoRetry").checked,
       };
       await api("/api/config", { method: "PUT", body: JSON.stringify(patch) });
 
@@ -716,6 +734,62 @@
         await refreshQueueStatus();
       } catch (err) {
         toast(err.message, "err");
+      }
+    });
+
+    $("btnRunIssues").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/queue/start-batch", {
+          method: "POST",
+          body: JSON.stringify({ mode: "failed_or_warning", skip_locked: true }),
+        });
+        toast(`已加入重跑失败/告警队列 ${res.added.length} 张`);
+        await refreshQueueStatus();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    $("btnOpenItemFolder").addEventListener("click", async () => {
+      if (!state.activeFilename) return;
+      try {
+        await api(`/api/items/${encodeURIComponent(state.activeFilename)}/open-folder`, {
+          method: "POST",
+        });
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    // Keyboard shortcuts for fast review: Left/Right switch image, L toggle lock, Esc close modals
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        $("lightbox").classList.add("hidden");
+        $("settingsModal").classList.add("hidden");
+        return;
+      }
+      const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (!$("settingsModal").classList.contains("hidden")) return;
+      if (!state.items.length) return;
+
+      if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const curIdx = state.items.findIndex((i) => i.filename === state.activeFilename);
+        const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
+        let nextIdx = curIdx === -1 ? 0 : (curIdx + step + state.items.length) % state.items.length;
+        const nextItem = state.items[nextIdx];
+        if (nextItem) {
+          state.activeVariantId = null;
+          state.detailDirty = { custom: false, opt: false, en: false, zh: false };
+          renderDetail(nextItem, false);
+          renderGrid();
+          const cardEl = document.querySelector(`.img-card[data-file="${CSS.escape(nextItem.filename)}"]`);
+          if (cardEl) cardEl.scrollIntoView({ block: "nearest" });
+        }
+      } else if ((e.key === "l" || e.key === "L") && state.activeFilename) {
+        e.preventDefault();
+        $("btnToggleLock").click();
       }
     });
 

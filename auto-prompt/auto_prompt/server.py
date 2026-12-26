@@ -275,6 +275,21 @@ def create_app(
             "items": proj_store.list_items(status=status, query=q),
         }
 
+    @app.post("/api/items/{filename:path}/open-folder")
+    def open_item_folder(filename: str) -> dict[str, Any]:
+        target_dir = proj_store.get_item_output_dir(filename)
+        if not target_dir:
+            raise HTTPException(status_code=404, detail=f"未找到图片: {filename}")
+        if not target_dir.is_dir():
+            # Fall back to output_dir or input_dir if this image hasn't been generated yet
+            fallback = proj_store.output_dir if (proj_store.output_dir and proj_store.output_dir.is_dir()) else proj_store.input_dir
+            if not fallback or not fallback.is_dir():
+                raise HTTPException(status_code=400, detail="该图片尚未生成输出目录")
+            target_dir = fallback
+        if os.name == "nt":
+            os.startfile(str(target_dir))  # type: ignore[attr-defined]
+        return {"ok": True, "folder": str(target_dir)}
+
     @app.get("/api/items/{filename:path}")
     def get_item(filename: str) -> dict[str, Any]:
         item = proj_store.get_item(filename)
@@ -381,6 +396,13 @@ def create_app(
         mode = (body.mode or "pending").strip().lower()
         if mode == "selected":
             targets = body.filenames
+            skip_done = False
+        elif mode == "failed_or_warning":
+            targets = [
+                i["filename"]
+                for i in proj_store.list_items(status="all")
+                if i["status"] == "error" or bool(i.get("warnings"))
+            ]
             skip_done = False
         elif mode == "all":
             targets = [i["filename"] for i in proj_store.list_items(status="all")]

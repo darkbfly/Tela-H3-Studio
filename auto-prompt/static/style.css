@@ -322,6 +322,17 @@ textarea {
   color: #fca5a5;
 }
 
+.btn-warn-ghost {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+
+.pill-warn.active {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: var(--warning);
+  color: #fde68a;
+}
+
 .btn-link {
   background: none;
   border: none;
@@ -584,6 +595,7 @@ textarea {
 .status-tag.error { background: rgba(239, 68, 68, 0.9); color: #fff; }
 .status-tag.locked { background: rgba(245, 158, 11, 0.92); color: #111; }
 .status-tag.variants { background: rgba(139, 92, 246, 0.9); color: #fff; }
+.status-tag.warn { background: rgba(245, 158, 11, 0.92); color: #111; }
 
 .card-body {
   padding: 8px 10px;
@@ -652,6 +664,13 @@ textarea {
   gap: 8px;
 }
 
+.detail-header-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .detail-title-wrap {
   min-width: 0;
 }
@@ -692,6 +711,16 @@ textarea {
   background: rgba(239, 68, 68, 0.14);
   border: 1px solid rgba(239, 68, 68, 0.45);
   color: #fecaca;
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.warning-banner {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #fde68a;
   font-size: 12px;
   word-break: break-word;
 }

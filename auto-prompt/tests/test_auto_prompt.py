@@ -26,6 +26,7 @@ from auto_prompt.strata_client import (
     parse_bilingual_output,
     parse_optimized_ideas,
     strip_thinking_and_fences,
+    validate_h3_prompt,
 )
 
 
@@ -82,14 +83,29 @@ class MockStrataClient(StrataClient):
         image_path: Path,
         user_text: str,
         model_override: str = "",
+        max_tokens_override: int | None = None,
     ) -> GenerationResult:
         self.calls.append(
             {
                 "image": image_path.name,
                 "user_text": user_text,
                 "system_prompt_len": len(system_prompt),
+                "max_tokens_override": max_tokens_override,
             }
         )
+        if getattr(self, "fail_once_truncated", False):
+            self.fail_once_truncated = False
+            en_bad = "integrated_multimodal_description: [Shot 1] cut off..."
+            return GenerationResult(
+                prompt_en=en_bad,
+                prompt_zh="",
+                raw_response=en_bad,
+                model="Huihui-UD-IQ3_XXS",
+                elapsed_sec=0.05,
+                finish_reason="length",
+                warnings=validate_h3_prompt(en_bad, finish_reason="length"),
+            )
+
         is_refine = "Modification request:" in user_text
         tag = "REFINED" if is_refine else f"GEN#{len(self.calls)}"
         en = (
@@ -106,6 +122,8 @@ class MockStrataClient(StrataClient):
             raw_response=f"<think>internal</think>\n===H3_PROMPT_EN===\n{en}\n===TRANSLATION_ZH===\n{zh}",
             model="Huihui-UD-IQ3_XXS",
             elapsed_sec=0.12,
+            finish_reason="stop",
+            warnings=validate_h3_prompt(en, finish_reason="stop"),
         )
 
 
@@ -141,6 +159,28 @@ class TestStrataParsingAndImage(unittest.TestCase):
         self.assertEqual(len(ideas), 2)
         self.assertIn("缓慢推进", ideas[0])
         self.assertIn("轻微右移", ideas[1])
+
+    def test_parse_variant_zh_delimiter_and_validator(self) -> None:
+        raw = (
+            "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
+            'integrated_multimodal_description: [Shot 1] A neon sign reads "营业中" and she (S1) says: <d>[Mandarin] 今天天气真不错，我们出去走走吧。</d>\n\n'
+            "overall_soundscape: Soft wind.\n\n"
+            "non_diegetic_music: N/A\n\n"
+            "===H3_PROMPT_ZH===\n"
+            "对于目标视频，在 0.00 秒处完整参考 <Picture 1>。"
+        )
+        en, zh = parse_bilingual_output(raw)
+        self.assertNotIn("===H3_PROMPT_ZH===", en)
+        self.assertIn("0.00 秒", zh)
+        # Dialogue & quoted Chinese should NOT trigger false warning
+        self.assertEqual(validate_h3_prompt(en, finish_reason="stop"), [])
+
+        # Missing alignment + missing sections + truncation should report warnings
+        bad_warns = validate_h3_prompt("integrated_multimodal_description: [Shot 1] 这是一大段不小心混进来的中文描述文字", finish_reason="length")
+        self.assertTrue(any("截断" in w for w in bad_warns))
+        self.assertTrue(any("首帧对齐" in w for w in bad_warns))
+        self.assertTrue(any("overall_soundscape:" in w for w in bad_warns))
+        self.assertTrue(any("中文" in w for w in bad_warns))
 
     def test_unclosed_think_block(self) -> None:
         self.assertEqual(strip_thinking_and_fences("hello <think>cut off"), "hello")
@@ -348,6 +388,51 @@ class TestWebAppEndToEnd(unittest.TestCase):
             rows = list(csv.DictReader(f))
         self.assertEqual(rows[0]["variant_count"], "4")
         self.assertEqual(rows[0]["optimized_prompt_1"], edited_opts[0])
+
+    def test_auto_retry_on_truncation_and_warning_filter(self) -> None:
+        self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
+        self.client.put(
+            "/api/config",
+            json={
+                "optimize_user_prompt": False,
+                "variants_per_prompt": 1,
+                "selected_system_prompts": ["01_H3标准电影_I2VA.md"],
+                "auto_retry_on_format_warning": True,
+                "max_tokens": 4096,
+            },
+        )
+        self.mock_strata.fail_once_truncated = True
+        self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_2.jpg", "action": "generate"},
+        )
+        self._wait_queue_idle()
+
+        # First call truncated -> auto-retried with higher max_tokens_override -> final result clean
+        self.assertEqual(len(self.mock_strata.calls), 2)
+        self.assertIsNotNone(self.mock_strata.calls[1]["max_tokens_override"])
+        self.assertGreater(self.mock_strata.calls[1]["max_tokens_override"], 4096)
+
+        item = self.client.get("/api/items/shot_2.jpg").json()
+        self.assertEqual(item["warnings"], [])
+
+        # Manually save malformed English prompt -> warning filter should detect it
+        self.client.patch(
+            "/api/items/shot_2.jpg/variants/v1",
+            json={"prompt_en": "short broken prompt without headers"},
+        )
+        warn_items = self.client.get("/api/items?status=warning").json()["items"]
+        self.assertEqual([i["filename"] for i in warn_items], ["shot_2.jpg"])
+
+        # failed_or_warning batch mode should pick up shot_2.jpg
+        batch = self.client.post(
+            "/api/queue/start-batch",
+            json={"mode": "failed_or_warning", "skip_locked": True},
+        )
+        self.assertEqual(batch.status_code, 200)
+        self.assertEqual(batch.json()["added"], ["shot_2.jpg"])
+        self._wait_queue_idle()
+        self.assertEqual(self.client.get("/api/items/shot_2.jpg").json()["warnings"], [])
 
 
 if __name__ == "__main__":

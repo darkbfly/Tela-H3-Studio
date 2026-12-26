@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Auto-Prompt · H3 批量看图写词工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=2" />
+  <link rel="stylesheet" href="/static/style.css?v=3" />
 </head>
 <body>
   <div class="app-shell">
@@ -82,6 +82,7 @@
         <button class="pill active" data-status="all">全部 <span class="cnt" id="cntAll">0</span></button>
         <button class="pill" data-status="pending">未生成 <span class="cnt" id="cntPending">0</span></button>
         <button class="pill" data-status="done">已生成 <span class="cnt" id="cntDone">0</span></button>
+        <button class="pill pill-warn" data-status="warning">⚠ 告警 <span class="cnt" id="cntWarning">0</span></button>
         <button class="pill" data-status="locked">已锁定 <span class="cnt" id="cntLocked">0</span></button>
         <button class="pill" data-status="error">失败 <span class="cnt" id="cntError">0</span></button>
       </div>
@@ -96,6 +97,7 @@
         <div class="divider-v"></div>
         <button class="btn btn-sm btn-primary" id="btnRunPending">▶ 批量生成未完成</button>
         <button class="btn btn-sm btn-accent" id="btnRunSelected">↻ 重跑已勾选</button>
+        <button class="btn btn-sm btn-warn-ghost" id="btnRunIssues" title="一键重跑所有失败或有 H3 格式告警的未锁定图片">↻ 重跑失败/告警</button>
         <button class="btn btn-sm hidden" id="btnQueuePause">⏸ 暂停</button>
         <button class="btn btn-sm btn-primary hidden" id="btnQueueResume">▶ 继续</button>
         <button class="btn btn-sm btn-danger hidden" id="btnQueueStop">⏹ 停止队列</button>
@@ -135,7 +137,7 @@
       <!-- Right: Single-Image Refinement Panel -->
       <aside class="detail-pane" id="detailPane">
         <div class="detail-empty" id="detailEmpty">
-          <p>点击左侧任意图片，在这里查看原图、编写专属限定词、先用 AI 优化用户词，或切换查看/微调多条 H3 提示词。</p>
+          <p>点击左侧任意图片，在这里查看原图、编写专属限定词、先用 AI 优化用户词，或切换查看/微调多条 H3 提示词。<br /><span class="hint-text">快捷键：← / → 快速切图 · L 锁定/解锁 · Esc 关闭弹窗</span></p>
         </div>
 
         <div class="detail-content hidden" id="detailContent">
@@ -144,7 +146,10 @@
               <h2 id="detailFilename" title=""></h2>
               <span class="detail-meta" id="detailMeta"></span>
             </div>
-            <button class="btn btn-sm" id="btnToggleLock" title="锁定后批量重跑将自动跳过此图">🔓 未锁定</button>
+            <div class="detail-header-btns">
+              <button class="btn btn-sm" id="btnOpenItemFolder" title="在资源管理器中打开该图的独立输出子文件夹">📂 目录</button>
+              <button class="btn btn-sm" id="btnToggleLock" title="锁定后批量重跑将自动跳过此图（快捷键 L）">🔓 未锁定</button>
+            </div>
           </div>
 
           <div class="preview-box" id="previewBox" title="点击放大查看原图">
@@ -152,6 +157,7 @@
           </div>
 
           <div class="error-banner hidden" id="detailErrorBanner"></div>
+          <div class="warning-banner hidden" id="detailWarningBanner"></div>
 
           <!-- Stage 0: Per-image Original Custom Constraint -->
           <div class="panel-block">
@@ -267,8 +273,8 @@
             <input type="number" id="cfgTemp" class="input-text" min="0" max="2" step="0.05" />
           </div>
           <div class="form-group">
-            <label for="cfgMaxTokens">最大生成 Token</label>
-            <input type="number" id="cfgMaxTokens" class="input-text" min="256" max="16384" step="100" />
+            <label for="cfgMaxTokens">最大生成 Token（建议 8192 防思考模型截断）</label>
+            <input type="number" id="cfgMaxTokens" class="input-text" min="256" max="32768" step="256" />
           </div>
           <div class="form-group checkbox-group">
             <label class="checkbox-inline">
@@ -278,6 +284,10 @@
             <label class="checkbox-inline">
               <input type="checkbox" id="cfgAutoStop" />
               <span>批量队列完成后自动关闭 Strata 释放显存</span>
+            </label>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="cfgAutoRetry" />
+              <span>H3 格式体检异常（缺段头/截断）时自动重试 1 次</span>
             </label>
           </div>
         </div>
@@ -323,6 +333,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

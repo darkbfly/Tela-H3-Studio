@@ -12,6 +12,8 @@ import shutil
 import threading
 from typing import Any
 
+from .strata_client import validate_h3_prompt
+
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 _UNSAFE_TAG_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\s]+')
@@ -43,6 +45,7 @@ class ImageItem:
     prompt_en: str = ""
     prompt_zh: str = ""
     variants: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     error: str = ""
     model: str = ""
     elapsed_sec: float = 0.0
@@ -162,6 +165,7 @@ class ProjectStore:
 
             # Backfill single variant if legacy prompt_en exists without variants list
             if not variants and prompt_en:
+                v_warns = validate_h3_prompt(prompt_en)
                 variants = [
                     {
                         "variant_id": "v1",
@@ -170,14 +174,30 @@ class ProjectStore:
                         "optimized_user_prompt": optimized_prompts[0] if optimized_prompts else "",
                         "prompt_en": prompt_en,
                         "prompt_zh": prompt_zh,
+                        "warnings": v_warns,
                         "model": str(prev.get("model", "")),
                         "elapsed_sec": float(prev.get("elapsed_sec", 0.0) or 0.0),
                         "updated_at": str(prev.get("updated_at", "")),
                     }
                 ]
             elif variants:
+                for v in variants:
+                    if v.get("prompt_en"):
+                        computed = validate_h3_prompt(str(v.get("prompt_en", "")))
+                        prev_w = v.get("warnings") if isinstance(v.get("warnings"), list) else []
+                        # Preserve length-truncation warning from prior run if still relevant
+                        for w in prev_w:
+                            if "截断" in str(w) and str(w) not in computed:
+                                computed.insert(0, str(w))
+                        v["warnings"] = computed
                 prompt_en = str(variants[0].get("prompt_en", prompt_en))
                 prompt_zh = str(variants[0].get("prompt_zh", prompt_zh))
+
+            agg_warnings: list[str] = []
+            for v in variants:
+                for w in v.get("warnings") or []:
+                    if w not in agg_warnings:
+                        agg_warnings.append(str(w))
 
             status = str(prev.get("status", "pending"))
             if status == "running":
@@ -197,6 +217,7 @@ class ProjectStore:
                 prompt_en=prompt_en,
                 prompt_zh=prompt_zh,
                 variants=variants,
+                warnings=agg_warnings,
                 error=str(prev.get("error", "")),
                 model=str(prev.get("model", "")),
                 elapsed_sec=float(prev.get("elapsed_sec", 0.0) or 0.0),
@@ -222,6 +243,7 @@ class ProjectStore:
                 "pending": sum(1 for i in items if i.status == "pending"),
                 "running": sum(1 for i in items if i.status == "running"),
                 "done": sum(1 for i in items if i.status == "done"),
+                "warning": sum(1 for i in items if i.warnings),
                 "error": sum(1 for i in items if i.status == "error"),
                 "locked": sum(1 for i in items if i.locked),
             }
@@ -243,6 +265,8 @@ class ProjectStore:
                     continue
                 elif st == "unlocked" and item.locked:
                     continue
+                elif st == "warning" and not item.warnings:
+                    continue
                 elif st in ("pending", "running", "done", "error") and item.status != st:
                     continue
                 if q and q not in item.filename.lower() and q not in item.custom_prompt.lower():
@@ -262,6 +286,22 @@ class ProjectStore:
                 return None
             p = Path(item.image_path)
             return p if p.is_file() else None
+
+    def get_item_output_dir(self, filename: str) -> Path | None:
+        with self._lock:
+            item = self._items.get(filename)
+            if not item or not self.output_dir:
+                return None
+            return self._resolve_item_output_dir_locked(item)
+
+    @staticmethod
+    def _refresh_item_warnings_locked(item: ImageItem) -> None:
+        agg: list[str] = []
+        for v in item.variants:
+            for w in v.get("warnings") or []:
+                if w not in agg:
+                    agg.append(str(w))
+        item.warnings = agg
 
     def set_status(self, filename: str, status: str, error: str = "") -> ImageItem | None:
         with self._lock:
@@ -298,8 +338,10 @@ class ProjectStore:
                 item.locked = bool(locked)
             if prompt_en is not None:
                 item.prompt_en = prompt_en.strip()
+                new_warns = validate_h3_prompt(item.prompt_en) if item.prompt_en else []
                 if item.variants:
                     item.variants[0]["prompt_en"] = item.prompt_en
+                    item.variants[0]["warnings"] = new_warns
                     item.variants[0]["updated_at"] = _now_iso()
                 elif item.prompt_en:
                     item.variants = [
@@ -310,11 +352,13 @@ class ProjectStore:
                             "optimized_user_prompt": item.optimized_prompts[0] if item.optimized_prompts else "",
                             "prompt_en": item.prompt_en,
                             "prompt_zh": item.prompt_zh,
+                            "warnings": new_warns,
                             "model": item.model,
                             "elapsed_sec": item.elapsed_sec,
                             "updated_at": _now_iso(),
                         }
                     ]
+                self._refresh_item_warnings_locked(item)
                 if item.prompt_en and item.status in ("pending", "error"):
                     item.status = "done"
                     item.error = ""
@@ -351,8 +395,10 @@ class ProjectStore:
         elapsed_sec: float,
         system_prompt_name: str = "",
         optimized_user_prompt: str = "",
+        warnings: list[str] | None = None,
     ) -> ImageItem | None:
         label = Path(system_prompt_name).stem if system_prompt_name else "默认 #1"
+        v_warns = list(warnings) if warnings is not None else validate_h3_prompt(prompt_en)
         variant = {
             "variant_id": "v1",
             "label": label,
@@ -360,6 +406,7 @@ class ProjectStore:
             "optimized_user_prompt": optimized_user_prompt.strip(),
             "prompt_en": prompt_en.strip(),
             "prompt_zh": prompt_zh.strip(),
+            "warnings": v_warns,
             "model": model,
             "elapsed_sec": elapsed_sec,
             "updated_at": _now_iso(),
@@ -387,6 +434,11 @@ class ProjectStore:
                 total_elapsed += el
                 if v.get("model"):
                     last_model = str(v["model"])
+                v_warns = (
+                    [str(w) for w in v.get("warnings")]
+                    if isinstance(v.get("warnings"), list)
+                    else validate_h3_prompt(en)
+                )
                 cleaned_variants.append(
                     {
                         "variant_id": str(v.get("variant_id") or f"v{idx}"),
@@ -395,6 +447,7 @@ class ProjectStore:
                         "optimized_user_prompt": str(v.get("optimized_user_prompt") or "").strip(),
                         "prompt_en": en,
                         "prompt_zh": zh,
+                        "warnings": v_warns,
                         "model": str(v.get("model") or ""),
                         "elapsed_sec": round(el, 2),
                         "updated_at": str(v.get("updated_at") or _now_iso()),
@@ -402,6 +455,7 @@ class ProjectStore:
                 )
 
             item.variants = cleaned_variants
+            self._refresh_item_warnings_locked(item)
             if optimized_prompts is not None:
                 item.optimized_prompts = [str(x).strip() for x in optimized_prompts if str(x).strip()]
             if cleaned_variants:
@@ -426,6 +480,7 @@ class ProjectStore:
         optimized_user_prompt: str | None = None,
         model: str | None = None,
         elapsed_sec: float | None = None,
+        warnings: list[str] | None = None,
     ) -> ImageItem | None:
         with self._lock:
             item = self._items.get(filename)
@@ -443,6 +498,13 @@ class ProjectStore:
                     return None
             if prompt_en is not None:
                 target["prompt_en"] = prompt_en.strip()
+                target["warnings"] = (
+                    list(warnings)
+                    if warnings is not None
+                    else validate_h3_prompt(target["prompt_en"])
+                )
+            elif warnings is not None:
+                target["warnings"] = list(warnings)
             if prompt_zh is not None:
                 target["prompt_zh"] = prompt_zh.strip()
             if optimized_user_prompt is not None:
@@ -452,6 +514,8 @@ class ProjectStore:
             if elapsed_sec is not None:
                 target["elapsed_sec"] = round(float(elapsed_sec), 2)
             target["updated_at"] = _now_iso()
+
+            self._refresh_item_warnings_locked(item)
 
             if item.variants:
                 item.prompt_en = str(item.variants[0].get("prompt_en", ""))
@@ -567,6 +631,7 @@ class ProjectStore:
             "elapsed_sec",
             "updated_at",
             "error",
+            "warnings",
             "output_folder",
             "image_path",
         ]
@@ -577,6 +642,7 @@ class ProjectStore:
                 row = i.to_dict()
                 row["variant_count"] = len(i.variants)
                 row["optimized_prompt_1"] = i.optimized_prompts[0] if i.optimized_prompts else ""
+                row["warnings"] = " | ".join(i.warnings)
                 writer.writerow({k: row.get(k, "") for k in fieldnames})
         csv_tmp.replace(csv_path)
 

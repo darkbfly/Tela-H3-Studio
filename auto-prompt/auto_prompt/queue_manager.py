@@ -13,10 +13,12 @@ from typing import Any
 from .config import ConfigStore
 from .project_store import ProjectStore
 from .strata_client import (
+    GenerationResult,
     StrataClient,
     compose_optimizer_instruction,
     compose_refine_instruction,
     compose_user_instruction,
+    validate_h3_prompt,
 )
 
 
@@ -370,6 +372,69 @@ class QueueManager:
         self.project_store.set_status(item.filename, restored, "")
         self._log(f"用户词优化完成: {item.filename}（共 {len(opt_res.ideas)} 条，耗时 {opt_res.elapsed_sec}s）")
 
+    def _generate_with_auto_retry(
+        self,
+        *,
+        cfg: Any,
+        system_prompt: str,
+        image_path: Path,
+        user_text: str,
+        active_model: str,
+        label: str,
+    ) -> GenerationResult:
+        res = self.strata_client.generate_prompt(
+            cfg=cfg,
+            system_prompt=system_prompt,
+            image_path=image_path,
+            user_text=user_text,
+            model_override=active_model,
+        )
+        warnings = list(res.warnings) if res.warnings else validate_h3_prompt(res.prompt_en, res.finish_reason)
+        res.warnings = warnings
+
+        if not warnings or not getattr(cfg, "auto_retry_on_format_warning", True) or self._stop_event.is_set():
+            return res
+
+        self._log(f"格式体检发现告警 [{label}]: {'；'.join(warnings)} -> 自动重试 1 次...")
+        retry_max_tokens = None
+        if (res.finish_reason or "").lower() == "length" or any("截断" in w for w in warnings):
+            retry_max_tokens = min(32768, max(8192, int(cfg.max_tokens) + 2048))
+
+        retry_user_text = (
+            f"{user_text}\n\n"
+            "CRITICAL FORMAT CORRECTION (previous attempt had format issues: "
+            f"{'; '.join(warnings)}):\n"
+            "1. Start the English prompt with the exact first-frame alignment line containing <Picture 1> and 0.00 seconds.\n"
+            "2. Include all three exact lowercase headers: integrated_multimodal_description:, overall_soundscape:, non_diegetic_music:.\n"
+            "3. Strictly separate the English prompt and Chinese translation using ===H3_PROMPT_EN=== and ===TRANSLATION_ZH===."
+        )
+        try:
+            retry_res = self.strata_client.generate_prompt(
+                cfg=cfg,
+                system_prompt=system_prompt,
+                image_path=image_path,
+                user_text=retry_user_text,
+                model_override=active_model,
+                max_tokens_override=retry_max_tokens,
+            )
+            retry_warns = (
+                list(retry_res.warnings)
+                if retry_res.warnings
+                else validate_h3_prompt(retry_res.prompt_en, retry_res.finish_reason)
+            )
+            retry_res.warnings = retry_warns
+            if len(retry_warns) <= len(warnings):
+                if not retry_warns:
+                    self._log(f"自动重试通过体检 [{label}] ✓")
+                else:
+                    self._log(f"自动重试后仍有告警 [{label}]: {'；'.join(retry_warns)}（已保留结果）")
+                return retry_res
+            self._log(f"自动重试未优于首次结果 [{label}]，保留首次结果。")
+            return res
+        except Exception as exc:
+            self._log(f"自动重试调用失败 [{label}]: {exc}，保留首次结果。")
+            return res
+
     def _run_refine(
         self,
         cfg: Any,
@@ -406,12 +471,13 @@ class QueueManager:
             custom_prompt=item.custom_prompt,
         )
         self._log(f"开始微调: {item.filename} ({task.variant_id or 'v1'})")
-        res = self.strata_client.generate_prompt(
+        res = self._generate_with_auto_retry(
             cfg=cfg,
             system_prompt=sys_prompt,
             image_path=image_path,
             user_text=user_text,
-            model_override=active_model,
+            active_model=active_model,
+            label=f"{item.filename} 微调",
         )
         if target_variant:
             self.project_store.update_variant(
@@ -421,6 +487,7 @@ class QueueManager:
                 prompt_zh=res.prompt_zh,
                 model=res.model,
                 elapsed_sec=res.elapsed_sec,
+                warnings=res.warnings,
             )
         else:
             self.project_store.save_generation_result(
@@ -429,6 +496,7 @@ class QueueManager:
                 prompt_zh=res.prompt_zh,
                 model=res.model,
                 elapsed_sec=res.elapsed_sec,
+                warnings=res.warnings,
             )
         self._log(f"微调完成: {item.filename}（耗时 {res.elapsed_sec}s）")
 
@@ -507,12 +575,13 @@ class QueueManager:
                 variation_total=v_total,
             )
             self._log(f"阶段 2 生成 H3 [{j_idx}/{total_jobs}]: {item.filename} · {sys_stem}")
-            res = self.strata_client.generate_prompt(
+            res = self._generate_with_auto_retry(
                 cfg=cfg,
                 system_prompt=sys_prompt,
                 image_path=image_path,
                 user_text=user_text,
-                model_override=active_model,
+                active_model=active_model,
+                label=f"{item.filename} · {sys_stem}",
             )
             label = f"{sys_stem} #{v_idx}" if v_total > 1 else sys_stem
             variants_out.append(
@@ -523,6 +592,7 @@ class QueueManager:
                     "optimized_user_prompt": idea_text,
                     "prompt_en": res.prompt_en,
                     "prompt_zh": res.prompt_zh,
+                    "warnings": res.warnings,
                     "model": res.model,
                     "elapsed_sec": res.elapsed_sec,
                 }

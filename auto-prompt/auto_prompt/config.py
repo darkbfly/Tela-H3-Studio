@@ -46,13 +46,14 @@ class AppConfig:
     strata_startup_timeout: int = 240
     request_timeout: int = 300
     temperature: float = 0.25
-    max_tokens: int = 3500
+    max_tokens: int = 8192
     max_image_side: int = 1280
     jpeg_quality: int = 88
     global_user_prompt: str = ""
     custom_prompt_mode: str = "append"  # "append" | "override"
     optimize_user_prompt: bool = False
     variants_per_prompt: int = 1
+    auto_retry_on_format_warning: bool = True
     selected_system_prompts: list[str] = field(
         default_factory=lambda: [DEFAULT_SYSTEM_PROMPT_FILENAME]
     )
@@ -107,7 +108,7 @@ def _coerce_config(raw: dict[str, Any]) -> AppConfig:
     data["max_image_side"] = max(256, min(4096, data["max_image_side"]))
     data["jpeg_quality"] = max(50, min(100, data["jpeg_quality"]))
     data["temperature"] = max(0.0, min(2.0, data["temperature"]))
-    data["max_tokens"] = max(256, min(16384, data["max_tokens"]))
+    data["max_tokens"] = max(256, min(32768, data["max_tokens"]))
     data["strata_startup_timeout"] = max(15, min(900, data["strata_startup_timeout"]))
     data["request_timeout"] = max(30, min(1200, data["request_timeout"]))
     data["variants_per_prompt"] = max(1, min(5, int(data["variants_per_prompt"])))
