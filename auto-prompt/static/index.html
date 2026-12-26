@@ -44,7 +44,7 @@
 
       <div class="global-prompt-row">
         <label class="field-label" for="globalPromptQuick">全局用户词</label>
-        <input type="text" id="globalPromptQuick" class="input-text flex-1" placeholder="可选：所有图片共用的通用要求（例如：电影质感、镜头缓慢推进、保留自然环境音；留空则由 AI 自主构思）" />
+        <textarea id="globalPromptQuick" class="input-text flex-1 global-prompt-textarea" rows="2" placeholder="可选：所有图片共用的通用要求（支持多行输入，例如：电影质感、镜头缓慢推进、保留自然环境音；留空则由 AI 自主构思）"></textarea>
         <select id="customPromptMode" class="input-select" title="当图片设置了专属限定词时，如何与全局文字词合并">
           <option value="append">单图词：追加到全局词</option>
           <option value="override">单图词：覆盖全局词</option>
