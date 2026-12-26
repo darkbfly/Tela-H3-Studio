@@ -89,7 +89,9 @@
       return;
     }
     e.dataTransfer.effectAllowed = "copy";
-    // Dropping into Tela Studio prompt box / any textarea inserts the prompt text directly
+    // Custom MIME recognized by Tela Studio for full prompt replace (even when dropped anywhere on page)
+    e.dataTransfer.setData("application/x-tela-prompt", clean);
+    // Standard fallback for any other textarea/editor
     e.dataTransfer.setData("text/plain", clean);
     // Dropping onto Windows Desktop / Explorer downloads it as a .txt file
     if (filename) {

@@ -578,9 +578,28 @@ export function bindDropZones() {
   const hasDroppedUrlOrHtml = (dt) => !activeRefDrag && !!dt && (
     Array.from(dt.types || []).some(t => t === 'text/uri-list' || t === 'text/html')
   );
+  const hasTelaPromptPayload = (dt) => !activeRefDrag && !!dt && (
+    Array.from(dt.types || []).some(t => t === 'application/x-tela-prompt')
+  );
 
   document.addEventListener('dragenter', (e) => {
     const dt = e.dataTransfer;
+    if (hasTelaPromptPayload(dt)) {
+      e.preventDefault();
+      const hit = findPromptDropTarget(e.target, { includeCard: true });
+      if (activeDrop && activeDrop !== hit?.drop) {
+        activeDrop.classList.remove('dragover', 'drag-over');
+        activeDrop = null;
+      }
+      if (hit) {
+        activeDrop = hit.drop;
+        activeDrop.classList.add(hit.cls);
+        setOverlay(false);
+      } else {
+        setOverlay(true);
+      }
+      return;
+    }
     if (hasFiles(dt)) {
       e.preventDefault();
       const hit = findPromptDropTarget(e.target, { includeCard: true }) || findDropTarget(e.target);
@@ -630,6 +649,23 @@ export function bindDropZones() {
   });
   document.addEventListener('dragover', (e) => {
     const dt = e.dataTransfer;
+    if (hasTelaPromptPayload(dt)) {
+      e.preventDefault();
+      dt.dropEffect = 'copy';
+      const hit = findPromptDropTarget(e.target, { includeCard: true });
+      if (activeDrop && activeDrop !== hit?.drop) {
+        activeDrop.classList.remove('dragover', 'drag-over');
+        activeDrop = null;
+      }
+      if (hit) {
+        activeDrop = hit.drop;
+        activeDrop.classList.add(hit.cls);
+        setOverlay(false);
+      } else {
+        setOverlay(true);
+      }
+      return;
+    }
     if (hasFiles(dt)) {
       e.preventDefault();
       dt.dropEffect = 'copy';
@@ -692,10 +728,23 @@ export function bindDropZones() {
   document.addEventListener('dragend', clearDrop);
   document.addEventListener('drop', async (e) => {
     const dt = e.dataTransfer;
+    const telaPromptMode = hasTelaPromptPayload(dt);
     const filesMode = hasFiles(dt);
-    const pHit = findPromptDropTarget(e.target, { includeCard: filesMode });
+    const pHit = findPromptDropTarget(e.target, { includeCard: filesMode || telaPromptMode });
     const mHit = findDropTarget(e.target);
     clearDrop();
+    if (telaPromptMode) {
+      e.preventDefault();
+      e.stopPropagation();
+      const txt = dt.getData?.('application/x-tela-prompt') || dt.getData?.('text/plain') || '';
+      const ta = pHit?.ta || getActivePromptTextarea();
+      if (ta && txt.trim()) {
+        applyPromptTextToTextarea(ta, txt, { sourceName: 'Auto-Prompt', mode: 'replace' });
+      } else if (!ta) {
+        toast('当前页面没有可填入的提示词框');
+      }
+      return;
+    }
     if (filesMode) {
       e.preventDefault();
       e.stopPropagation();
