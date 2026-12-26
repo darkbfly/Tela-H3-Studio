@@ -569,16 +569,12 @@ class TelaServeManager:
             extra_flags = list(sig[5])
             self._port = port
             self._idle_unload_seconds = idle_s
-            fixed_key = str(c.get("tela_serve_api_key") or "").strip()
-            if not fixed_key:
-                fixed_key = secrets.token_urlsafe(24)
-                c["tela_serve_api_key"] = fixed_key
-                try:
-                    app_attr("save_config", save_config)(c)
-                except Exception:
-                    pass
-            self._api_key = fixed_key
+            # Always generate a fresh per-instance API key so readiness checks can never
+            # accidentally authenticate against a stale/orphaned listener on the same port.
+            self._api_key = secrets.token_urlsafe(24)
             self._last_error = ""
+
+            self._cleanup_stale_serve_listeners(port, logger=logger)
 
             cmd = [
                 str(tela_exe),
@@ -647,6 +643,58 @@ class TelaServeManager:
         with self._lock:
             self._last_error = f"等待 tela serve 就绪超时（{int(wait_timeout)}s，如端口 {port} 已被旧的 tela.exe 占用请先结束或更换端口）"
         raise RuntimeError(self._last_error)
+
+    @staticmethod
+    def _cleanup_stale_serve_listeners(
+        port: int,
+        *,
+        exclude_pid: int | None = None,
+        logger: Callable[[str], None] | None = None,
+    ) -> list[int]:
+        """Terminates orphaned `tela.exe serve` processes left on the same port whose parent has exited."""
+        if os.name != "nt":
+            return []
+        log = logger or (lambda _m: None)
+        p = int(port)
+        excl = int(exclude_pid or 0)
+        ps_script = (
+            "$port = " + str(p) + "; "
+            "$excl = " + str(excl) + "; "
+            "$pat = '127\\.0\\.0\\.1:' + $port + '(\\s|$)'; "
+            "$procs = @(Get-CimInstance Win32_Process -Filter \"Name='tela.exe'\" -ErrorAction SilentlyContinue); "
+            "$killed = @(); "
+            "foreach ($pr in $procs) { "
+            "  if ($pr.ProcessId -eq $excl) { continue } "
+            "  $cl = [string]$pr.CommandLine; "
+            "  if ($cl -notmatch '\\bserve\\b' -or $cl -notmatch $pat) { continue } "
+            "  $parent = Get-Process -Id $pr.ParentProcessId -ErrorAction SilentlyContinue; "
+            "  if ($null -eq $parent) { "
+            "    try { Stop-Process -Id $pr.ProcessId -Force -ErrorAction Stop; $killed += [int]$pr.ProcessId } catch {} "
+            "  } "
+            "} "
+            "if ($killed.Count -gt 0) { $killed -join ',' }"
+        )
+        killed_pids: list[int] = []
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+                creationflags=no_window_flags(subprocess, os),
+            )
+            raw = (res.stdout or "").strip()
+            if raw:
+                for tok in raw.split(","):
+                    tok = tok.strip()
+                    if tok.isdigit():
+                        killed_pids.append(int(tok))
+        except Exception:
+            return []
+        if killed_pids:
+            time.sleep(0.35)
+            log(f"  [tela serve] 清理了端口 {p} 上的残留孤儿进程：PID {', '.join(map(str, killed_pids))}")
+        return killed_pids
 
     def _stop_locked(self) -> None:
         proc = self._proc

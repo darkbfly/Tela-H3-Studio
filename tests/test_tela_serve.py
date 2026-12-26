@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 
@@ -373,6 +373,45 @@ class TelaServeTests(unittest.TestCase):
         self.assertIsNone(rc)
         self.assertTrue(stopped["called"])
         self.assertTrue(any("释放常驻显存" in m for m in logs))
+
+    def test_ensure_started_rotates_api_key_and_cleans_stale_listeners(self):
+        mgr = TelaServeManager()
+        fake_proc = MagicMock()
+        fake_proc.pid = 43210
+        fake_proc.poll.return_value = None
+        fake_proc.stderr = None
+
+        seen_keys: list[str] = []
+        cleanup_calls: list[int] = []
+
+        def _fake_popen(cmd, **_kwargs):
+            idx = cmd.index("--api-key")
+            seen_keys.append(cmd[idx + 1])
+            return fake_proc
+
+        def _fake_cleanup(port, *, exclude_pid=None, logger=None):
+            cleanup_calls.append(port)
+            return []
+
+        fake_exe = Path(__file__).resolve()
+        cfg = {
+            "tela_serve_enabled": True,
+            "tela_serve_port": 8765,
+            "tela_serve_api_key": "stale-fixed-key-should-not-be-reused",
+            "tela_serve_idle_unload": 300,
+            "models_dir": "",
+        }
+        with patch("studio.services.tela_server.app_attr", side_effect=lambda name, default=None: fake_exe if name == "TELA_EXE" else (fake_exe.parent if name == "BIN_DIR" else default)), \
+             patch.object(mgr, "_cleanup_stale_serve_listeners", side_effect=_fake_cleanup), \
+             patch("studio.services.tela_server.subprocess.Popen", side_effect=_fake_popen), \
+             patch.object(mgr, "_fetch_health", return_value={"ok": True, "ready": True}), \
+             patch.object(mgr, "_verify_auth", return_value=True):
+            st = mgr.ensure_started(cfg)
+        self.assertTrue(st["running"])
+        self.assertEqual(cleanup_calls, [8765])
+        self.assertEqual(len(seen_keys), 1)
+        self.assertNotEqual(seen_keys[0], "stale-fixed-key-should-not-be-reused")
+        self.assertEqual(mgr._api_key, seen_keys[0])
 
 
 if __name__ == "__main__":
