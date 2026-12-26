@@ -81,39 +81,76 @@ class ProjectStore:
         if not in_path.is_dir():
             raise FileNotFoundError(f"图片文件夹不存在: {in_path}")
 
-        if custom_output_dir and custom_output_dir.strip():
-            out_path = Path(custom_output_dir.strip()).expanduser().resolve()
-        else:
-            out_path = in_path / (output_subdir_name.strip() or "_h3_prompts")
-
-        existing_meta = self._read_summary_json(out_path / "prompts.json")
-
-        image_files = [
+        top_images = [
             p
             for p in in_path.iterdir()
             if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
         ]
-        image_files.sort(key=lambda p: _natural_sort_key(p.name))
+
+        subdir_name = output_subdir_name.strip() or "_h3_prompts"
+        if custom_output_dir and custom_output_dir.strip():
+            out_path = Path(custom_output_dir.strip()).expanduser().resolve()
+        else:
+            # If user directly opens an already-generated output folder (e.g. _h3_prompts),
+            # reuse it in place instead of nesting _h3_prompts/_h3_prompts.
+            has_nested_images = any(
+                sub.is_dir()
+                and any(f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS for f in sub.iterdir())
+                for sub in in_path.iterdir()
+                if sub.is_dir() and sub.name != subdir_name
+            )
+            if not top_images and (
+                (in_path / "prompts.json").is_file()
+                or in_path.name.lower() == subdir_name.lower()
+                or has_nested_images
+            ):
+                out_path = in_path
+            else:
+                out_path = in_path / subdir_name
+
+        existing_meta = self._read_summary_json(out_path / "prompts.json")
+
+        # Collect images from BOTH outer input_dir (pending) and output_dir subfolders (already moved/generated)
+        discovered: dict[str, tuple[Path, Path | None]] = {}
+        for p in top_images:
+            discovered[p.name.lower()] = (p, None)
+
+        if out_path.is_dir():
+            for sub in out_path.iterdir():
+                if not sub.is_dir():
+                    continue
+                for f in sub.iterdir():
+                    if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS:
+                        key = f.name.lower()
+                        # Prefer the per-image subfolder copy if it already exists there
+                        if key not in discovered or (sub / f"{f.stem}.txt").is_file() or any(sub.glob(f"{f.stem}__*.txt")):
+                            discovered[key] = (f, sub)
+
+        entries = list(discovered.values())
+        entries.sort(key=lambda pair: _natural_sort_key(pair[0].name))
 
         stem_counts: dict[str, int] = {}
-        for img_path in image_files:
+        for img_path, _ in entries:
             key = img_path.stem.lower()
             stem_counts[key] = stem_counts.get(key, 0) + 1
 
         new_items: dict[str, ImageItem] = {}
         new_order: list[str] = []
 
-        for img_path in image_files:
+        for img_path, existing_sub in entries:
             fname = img_path.name
             stem = img_path.stem
             prev = existing_meta.get(fname, {})
 
-            folder_name = (
-                f"{stem}_{img_path.suffix.lstrip('.').lower()}"
-                if stem_counts.get(stem.lower(), 0) > 1
-                else stem
-            )
-            item_out_dir = out_path / folder_name
+            if existing_sub is not None:
+                item_out_dir = existing_sub
+            else:
+                folder_name = (
+                    f"{stem}_{img_path.suffix.lstrip('.').lower()}"
+                    if stem_counts.get(stem.lower(), 0) > 1
+                    else stem
+                )
+                item_out_dir = out_path / folder_name
 
             sidecar_input_txt = in_path / f"{stem}.txt"
             custom_prompt = str(prev.get("custom_prompt", ""))
@@ -528,6 +565,10 @@ class ProjectStore:
             return ImageItem(**item.to_dict())
 
     def _resolve_item_output_dir_locked(self, item: ImageItem) -> Path:
+        if item.output_folder:
+            existing = Path(item.output_folder)
+            if existing.is_dir():
+                return existing
         assert self.output_dir is not None
         same_stem = sum(
             1 for other in self._items.values() if other.stem.lower() == item.stem.lower()
@@ -551,33 +592,55 @@ class ProjectStore:
         item_dir = self._resolve_item_output_dir_locked(item)
         item_dir.mkdir(parents=True, exist_ok=True)
 
-        # Copy the source image into the dedicated per-image output folder
+        # Move the source image into the dedicated per-image output folder (verified before deleting outer file)
         src_img = Path(item.image_path)
+        dst_img = item_dir / item.filename
         if src_img.is_file():
-            dst_img = item_dir / item.filename
-            need_copy = True
-            if dst_img.is_file():
-                try:
-                    s_stat = src_img.stat()
-                    d_stat = dst_img.stat()
-                    if s_stat.st_size == d_stat.st_size and int(s_stat.st_mtime) == int(d_stat.st_mtime):
-                        need_copy = False
-                except OSError:
-                    need_copy = True
-            if need_copy:
-                shutil.copy2(src_img, dst_img)
+            same_file = False
+            try:
+                same_file = src_img.resolve() == dst_img.resolve()
+            except OSError:
+                same_file = False
+
+            if not same_file:
+                need_copy = True
+                if dst_img.is_file():
+                    try:
+                        s_stat = src_img.stat()
+                        d_stat = dst_img.stat()
+                        if s_stat.st_size == d_stat.st_size and int(s_stat.st_mtime) == int(d_stat.st_mtime):
+                            need_copy = False
+                    except OSError:
+                        need_copy = True
+                if need_copy:
+                    shutil.copy2(src_img, dst_img)
+
+                # Verify destination image integrity before removing outer original
+                if dst_img.is_file() and dst_img.stat().st_size == src_img.stat().st_size:
+                    try:
+                        src_img.unlink()
+                    except OSError:
+                        pass
+                    item.image_path = str(dst_img)
 
         variants = item.variants
+        written_names: set[str] = set()
         if len(variants) <= 1:
             en_text = variants[0]["prompt_en"] if variants else item.prompt_en
             zh_text = variants[0]["prompt_zh"] if variants else item.prompt_zh
             user_text = variants[0].get("optimized_user_prompt", "") if variants else ""
 
-            self._atomic_write_text(item_dir / f"{item.stem}.txt", en_text + ("\n" if en_text else ""))
+            en_name = f"{item.stem}.txt"
+            self._atomic_write_text(item_dir / en_name, en_text + ("\n" if en_text else ""))
+            written_names.add(en_name)
             if zh_text:
-                self._atomic_write_text(item_dir / f"{item.stem}.zh.txt", zh_text + "\n")
+                zh_name = f"{item.stem}.zh.txt"
+                self._atomic_write_text(item_dir / zh_name, zh_text + "\n")
+                written_names.add(zh_name)
             if user_text:
-                self._atomic_write_text(item_dir / f"{item.stem}.user.txt", user_text + "\n")
+                user_name = f"{item.stem}.user.txt"
+                self._atomic_write_text(item_dir / user_name, user_text + "\n")
+                written_names.add(user_name)
         else:
             for idx, v in enumerate(variants, start=1):
                 tag = _safe_tag(f"{idx:02d}_{v.get('label') or v.get('variant_id') or idx}")
@@ -585,14 +648,25 @@ class ProjectStore:
                 zh_text = str(v.get("prompt_zh") or "")
                 user_text = str(v.get("optimized_user_prompt") or "")
 
-                self._atomic_write_text(
-                    item_dir / f"{item.stem}__{tag}.txt",
-                    en_text + ("\n" if en_text else ""),
-                )
+                en_name = f"{item.stem}__{tag}.txt"
+                self._atomic_write_text(item_dir / en_name, en_text + ("\n" if en_text else ""))
+                written_names.add(en_name)
                 if zh_text:
-                    self._atomic_write_text(item_dir / f"{item.stem}__{tag}.zh.txt", zh_text + "\n")
+                    zh_name = f"{item.stem}__{tag}.zh.txt"
+                    self._atomic_write_text(item_dir / zh_name, zh_text + "\n")
+                    written_names.add(zh_name)
                 if user_text:
-                    self._atomic_write_text(item_dir / f"{item.stem}__{tag}.user.txt", user_text + "\n")
+                    user_name = f"{item.stem}__{tag}.user.txt"
+                    self._atomic_write_text(item_dir / user_name, user_text + "\n")
+                    written_names.add(user_name)
+
+        # Clean up stale prompt txt files in this item's folder when variant count changes
+        for old_txt in item_dir.glob(f"{item.stem}*.txt"):
+            if old_txt.name not in written_names:
+                try:
+                    old_txt.unlink()
+                except OSError:
+                    pass
 
         item.output_folder = str(item_dir)
 

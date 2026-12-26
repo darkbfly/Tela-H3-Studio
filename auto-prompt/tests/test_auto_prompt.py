@@ -459,6 +459,51 @@ class TestWebAppEndToEnd(unittest.TestCase):
         self.assertEqual(len(item["optimized_prompts"]), 1)
         self.assertEqual(item["variants"][0]["optimized_user_prompt"], item["optimized_prompts"][0])
 
+    def test_move_outer_image_and_reload_from_output_dir(self) -> None:
+        self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
+        self.client.put(
+            "/api/config",
+            json={
+                "optimize_user_prompt": False,
+                "auto_optimize_custom_prompt": False,
+                "variants_per_prompt": 1,
+                "selected_system_prompts": ["01_H3标准电影_I2VA.md"],
+            },
+        )
+        self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_1.png", "action": "generate"},
+        )
+        self._wait_queue_idle()
+
+        out_dir = self.img_dir / "_h3_prompts"
+        moved_img = out_dir / "shot_1" / "shot_1.png"
+        # Outer original image should be removed after verified move into per-image subfolder
+        self.assertFalse((self.img_dir / "shot_1.png").exists())
+        self.assertTrue(moved_img.is_file())
+        self.assertTrue((out_dir / "shot_1" / "shot_1.txt").is_file())
+
+        # Reloading outer input_dir still discovers moved shot_1.png + pending shot_2.jpg & shot_10.webp
+        reloaded = self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)}).json()
+        self.assertEqual([i["filename"] for i in reloaded["items"]], ["shot_1.png", "shot_2.jpg", "shot_10.webp"])
+        self.assertEqual(reloaded["items"][0]["image_path"], str(moved_img))
+        self.assertEqual(self.client.get("/api/thumb/shot_1.png").status_code, 200)
+
+        # Directly loading the _h3_prompts folder discovers shot_1.png and allows editing & regenerating in place
+        direct = self.client.post("/api/project/load", json={"input_dir": str(out_dir)}).json()
+        self.assertEqual(direct["output_dir"], str(out_dir))
+        self.assertEqual([i["filename"] for i in direct["items"]], ["shot_1.png"])
+
+        self.client.patch("/api/items/shot_1.png", json={"custom_prompt": "重新修改后的限定词"})
+        self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_1.png", "action": "generate"},
+        )
+        self._wait_queue_idle()
+        # Still inside the same folder (not nested), and image still intact
+        self.assertTrue(moved_img.is_file())
+        self.assertFalse((out_dir / "_h3_prompts").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
