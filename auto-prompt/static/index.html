@@ -152,8 +152,8 @@
             </div>
           </div>
 
-          <div class="preview-box" id="previewBox" title="点击放大查看原图">
-            <img id="detailPreviewImg" alt="preview" />
+          <div class="preview-box" id="previewBox" title="点击放大查看原图；可直接拖拽原图到其他窗口/应用">
+            <img id="detailPreviewImg" draggable="true" alt="preview" />
           </div>
 
           <div class="error-banner hidden" id="detailErrorBanner"></div>
@@ -337,12 +337,12 @@
 
   <!-- Lightbox Modal -->
   <div class="lightbox hidden" id="lightbox">
-    <img id="lightboxImg" alt="full preview" />
+    <img id="lightboxImg" draggable="true" alt="full preview" />
   </div>
 
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

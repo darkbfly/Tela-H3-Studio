@@ -60,6 +60,27 @@
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  function guessImageMime(filename) {
+    const lower = String(filename || "").toLowerCase();
+    if (lower.endsWith(".png")) return "image/png";
+    if (lower.endsWith(".webp")) return "image/webp";
+    if (lower.endsWith(".bmp")) return "image/bmp";
+    return "image/jpeg";
+  }
+
+  function attachOriginalImageDrag(e, filename) {
+    if (!filename || !e.dataTransfer) return;
+    const fullUrl = new URL(`/api/image/${encodeURIComponent(filename)}`, window.location.origin).href;
+    const mime = guessImageMime(filename);
+    e.dataTransfer.effectAllowed = "copy";
+    // Chromium/Edge native file drag payload (drags full-resolution original file to Desktop/Explorer/Apps)
+    e.dataTransfer.setData("DownloadURL", `${mime}:${filename}:${fullUrl}`);
+    // Standard cross-window/cross-tab web drag payloads pointing to full original image
+    e.dataTransfer.setData("text/uri-list", fullUrl);
+    e.dataTransfer.setData("text/html", `<img src="${fullUrl}" alt="${escapeHtml(filename)}" />`);
+    e.dataTransfer.setData("text/plain", fullUrl);
+  }
+
   // ---------------- Config & Multi System Prompts ----------------
 
   async function loadConfigAndPrompts() {
@@ -283,7 +304,7 @@
                 ${varBadge}
                 <span class="status-tag ${item.status}">${statusLabel(item.status)}</span>
               </div>
-              <img src="${thumbUrl}" loading="lazy" alt="${escapeHtml(item.filename)}" />
+              <img src="${thumbUrl}" loading="lazy" draggable="true" data-drag-file="${escapeHtml(item.filename)}" title="点击查看；可直接拖拽原图到其他窗口/应用" alt="${escapeHtml(item.filename)}" />
             </div>
             <div class="card-body">
               <div class="card-name" title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</div>
@@ -691,6 +712,19 @@
         state.searchQuery = $("searchInput").value.trim();
         loadProjectFromServer(true);
       }, 200);
+    });
+
+    // Drag original full-resolution image from grid thumbnail, detail preview, or lightbox
+    $("imageGrid").addEventListener("dragstart", (e) => {
+      const img = e.target.closest("img[data-drag-file]");
+      if (!img) return;
+      attachOriginalImageDrag(e, img.dataset.dragFile);
+    });
+    $("detailPreviewImg").addEventListener("dragstart", (e) => {
+      if (state.activeFilename) attachOriginalImageDrag(e, state.activeFilename);
+    });
+    $("lightboxImg").addEventListener("dragstart", (e) => {
+      if (state.activeFilename) attachOriginalImageDrag(e, state.activeFilename);
     });
 
     // Grid click & checkbox

@@ -360,7 +360,15 @@ def create_app(
         img_path = proj_store.get_image_path(filename)
         if not img_path:
             raise HTTPException(status_code=404, detail="图片不存在")
-        return FileResponse(img_path)
+        return FileResponse(
+            img_path,
+            filename=img_path.name,
+            content_disposition_type="inline",
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-cache",
+            },
+        )
 
     # ---------------- Strata Control ----------------
 
