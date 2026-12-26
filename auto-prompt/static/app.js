@@ -81,6 +81,30 @@
     e.dataTransfer.setData("text/plain", fullUrl);
   }
 
+  function attachPromptTextDrag(e, { text, filename, variantId = "", lang = "en" }) {
+    const clean = String(text || "").trim();
+    if (!clean || !e.dataTransfer) {
+      e.preventDefault();
+      toast("当前没有可拖拽的提示词内容", "err");
+      return;
+    }
+    e.dataTransfer.effectAllowed = "copy";
+    // Dropping into Tela Studio prompt box / any textarea inserts the prompt text directly
+    e.dataTransfer.setData("text/plain", clean);
+    // Dropping onto Windows Desktop / Explorer downloads it as a .txt file
+    if (filename) {
+      const stem = filename.replace(/\.[^.]+$/, "");
+      const dlName = lang === "zh" ? `${stem}.zh.txt` : `${stem}.txt`;
+      const params = new URLSearchParams({ lang });
+      if (variantId) params.set("variant_id", variantId);
+      const dlUrl = new URL(
+        `/api/prompt-file/${encodeURIComponent(filename)}?${params.toString()}`,
+        window.location.origin
+      ).href;
+      e.dataTransfer.setData("DownloadURL", `text/plain:${dlName}:${dlUrl}`);
+    }
+  }
+
   // ---------------- Config & Multi System Prompts ----------------
 
   async function loadConfigAndPrompts() {
@@ -415,7 +439,7 @@
       ? variants
           .map((v, idx) => {
             const cls = v.variant_id === state.activeVariantId ? "active" : "";
-            return `<button class="variant-tab ${cls}" data-vid="${escapeHtml(v.variant_id)}">#${idx + 1} ${escapeHtml(v.label || v.variant_id)}</button>`;
+            return `<button class="variant-tab ${cls}" draggable="true" data-vid="${escapeHtml(v.variant_id)}" title="点击切换；可直接拖拽该条英文 H3 提示词">#${idx + 1} ${escapeHtml(v.label || v.variant_id)}</button>`;
           })
           .join("")
       : `<span class="hint-text">尚未生成 H3 提示词</span>`;
@@ -725,6 +749,38 @@
     });
     $("lightboxImg").addEventListener("dragstart", (e) => {
       if (state.activeFilename) attachOriginalImageDrag(e, state.activeFilename);
+    });
+
+    // Drag English/Chinese prompt text directly into Tela Studio or as .txt file to Explorer
+    $("dragPromptEn").addEventListener("dragstart", (e) => {
+      attachPromptTextDrag(e, {
+        text: $("detailPromptEn").value,
+        filename: state.activeFilename || "",
+        variantId: state.activeVariantId || "",
+        lang: "en",
+      });
+    });
+    $("dragPromptZh").addEventListener("dragstart", (e) => {
+      attachPromptTextDrag(e, {
+        text: $("detailPromptZh").value,
+        filename: state.activeFilename || "",
+        variantId: state.activeVariantId || "",
+        lang: "zh",
+      });
+    });
+    $("variantTabs").addEventListener("dragstart", (e) => {
+      const tab = e.target.closest(".variant-tab");
+      if (!tab || !state.activeFilename) return;
+      const item = state.items.find((i) => i.filename === state.activeFilename);
+      const v = item && (item.variants || []).find((x) => x.variant_id === tab.dataset.vid);
+      if (v) {
+        attachPromptTextDrag(e, {
+          text: v.prompt_en || "",
+          filename: state.activeFilename,
+          variantId: v.variant_id,
+          lang: "en",
+        });
+      }
     });
 
     // Grid click & checkbox

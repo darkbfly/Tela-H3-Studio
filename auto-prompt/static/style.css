@@ -327,6 +327,18 @@ textarea {
   color: #fcd34d;
 }
 
+.drag-handle {
+  cursor: grab;
+  border-style: dashed;
+  border-color: rgba(139, 92, 246, 0.55);
+  color: #ddd6fe;
+  user-select: none;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
 .pill-warn.active {
   background: rgba(245, 158, 11, 0.2);
   border-color: var(--warning);

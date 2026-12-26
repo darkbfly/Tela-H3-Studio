@@ -370,6 +370,42 @@ def create_app(
             },
         )
 
+    @app.get("/api/prompt-file/{filename:path}")
+    def get_prompt_file(
+        filename: str,
+        variant_id: str = Query(""),
+        lang: str = Query("en"),
+    ) -> Response:
+        item = proj_store.get_item(filename)
+        if not item:
+            raise HTTPException(status_code=404, detail="图片不存在")
+        target = None
+        if variant_id and item.variants:
+            for v in item.variants:
+                if v.get("variant_id") == variant_id:
+                    target = v
+                    break
+        if target is None and item.variants:
+            target = item.variants[0]
+
+        is_zh = (lang or "en").strip().lower() == "zh"
+        if target:
+            text = str(target.get("prompt_zh" if is_zh else "prompt_en") or "")
+        else:
+            text = item.prompt_zh if is_zh else item.prompt_en
+
+        suffix = ".zh.txt" if is_zh else ".txt"
+        dl_name = f"{item.stem}{suffix}"
+        return Response(
+            content=(text.strip() + "\n").encode("utf-8"),
+            media_type="text/plain; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{dl_name}"',
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-cache",
+            },
+        )
+
     # ---------------- Strata Control ----------------
 
     @app.get("/api/strata/status")

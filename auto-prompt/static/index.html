@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Auto-Prompt · H3 批量看图写词工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=3" />
+  <link rel="stylesheet" href="/static/style.css?v=4" />
 </head>
 <body>
   <div class="app-shell">
@@ -225,6 +225,7 @@
             <div class="block-head">
               <label for="detailPromptEn">英文 H3 提示词（保存至独立子文件夹 &lt;图片名&gt;/）</label>
               <div class="head-btns">
+                <span class="btn btn-xs drag-handle" id="dragPromptEn" draggable="true" title="拖到 Tela 提示词输入框可直接填入文本，拖到桌面/文件夹可导出 .txt">⠿ 拖拽英文词</span>
                 <button class="btn btn-xs" id="btnCopyEn">📋 复制英文</button>
                 <button class="btn btn-xs btn-primary-ghost" id="btnSaveEn">💾 保存手改</button>
               </div>
@@ -236,7 +237,10 @@
           <div class="panel-block">
             <div class="block-head">
               <label for="detailPromptZh">中文对照翻译（方便审阅）</label>
-              <button class="btn btn-xs btn-primary-ghost" id="btnSaveZh">💾 保存手改</button>
+              <div class="head-btns">
+                <span class="btn btn-xs drag-handle" id="dragPromptZh" draggable="true" title="拖拽中文对照文本到其他输入框或桌面">⠿ 拖拽中文</span>
+                <button class="btn btn-xs btn-primary-ghost" id="btnSaveZh">💾 保存手改</button>
+              </div>
             </div>
             <textarea id="detailPromptZh" rows="6" placeholder="生成后显示中文对照翻译..."></textarea>
           </div>
@@ -343,6 +347,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>
