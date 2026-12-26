@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel
 
 from .config import APP_ROOT, ConfigStore
-from .project_store import ProjectStore
+from .project_store import IMAGE_EXTENSIONS, ProjectStore
 from .queue_manager import QueueManager
 from .strata_client import StrataClient, StrataError
 
@@ -68,10 +68,6 @@ class SingleQueueRequest(BaseModel):
 
 class PickFolderRequest(BaseModel):
     initial_dir: str = ""
-
-
-class ReorderRequest(BaseModel):
-    filenames: list[str]
 
 
 def _pick_folder_windows(initial_dir: str = "") -> str:
@@ -254,6 +250,85 @@ def create_app(
     def get_project() -> dict[str, Any]:
         return proj_store.get_project_summary()
 
+    @app.post("/api/project/upload")
+    async def upload_project_files(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+        if not files:
+            raise HTTPException(status_code=400, detail="未收到任何文件")
+
+        cfg = cfg_store.load()
+        if not proj_store.is_loaded() or proj_store.input_dir is None:
+            default_dir = (
+                Path(cfg.last_input_dir)
+                if cfg.last_input_dir and Path(cfg.last_input_dir).is_dir()
+                else APP_ROOT / "photo"
+            )
+            default_dir.mkdir(parents=True, exist_ok=True)
+            proj_store.load_folder(
+                default_dir,
+                output_subdir_name=cfg.output_subdir_name,
+                custom_output_dir=cfg.custom_output_dir,
+            )
+            cfg_store.add_recent_dir(str(default_dir))
+
+        assert proj_store.input_dir is not None
+        in_dir = proj_store.input_dir
+        added_images: list[str] = []
+        updated_prompts: list[str] = []
+        skipped: list[str] = []
+
+        for upload in files:
+            raw_name = Path((upload.filename or "").replace("\\", "/")).name
+            if not raw_name:
+                continue
+            ext = Path(raw_name).suffix.lower()
+            content = await upload.read()
+            if not content:
+                skipped.append(raw_name)
+                continue
+
+            if ext in IMAGE_EXTENSIONS:
+                target = in_dir / raw_name
+                if target.exists():
+                    stem = Path(raw_name).stem
+                    idx = 1
+                    while (in_dir / f"{stem}_{idx}{ext}").exists():
+                        idx += 1
+                    target = in_dir / f"{stem}_{idx}{ext}"
+                target.write_bytes(content)
+                added_images.append(target.name)
+            elif ext in (".txt", ".md"):
+                stem = Path(raw_name).stem
+                try:
+                    text = content.decode("utf-8")
+                except UnicodeDecodeError:
+                    text = content.decode("gbk", errors="replace")
+                (in_dir / f"{stem}.txt").write_text(text.strip() + "\n", encoding="utf-8")
+                updated_prompts.append(raw_name)
+            else:
+                skipped.append(raw_name)
+
+        summary = proj_store.load_folder(
+            in_dir,
+            output_subdir_name=cfg.output_subdir_name,
+            custom_output_dir=cfg.custom_output_dir,
+        )
+        # If a matching text file was dropped, sync it into existing item's custom_prompt too
+        for txt_name in updated_prompts:
+            stem = Path(txt_name).stem
+            for item in summary["items"]:
+                if item["stem"].lower() == stem.lower():
+                    txt_val = (in_dir / f"{stem}.txt").read_text(encoding="utf-8").strip()
+                    proj_store.update_item(item["filename"], custom_prompt=txt_val)
+        if updated_prompts:
+            summary = proj_store.get_project_summary()
+
+        return {
+            "added_images": added_images,
+            "updated_prompts": updated_prompts,
+            "skipped": skipped,
+            "summary": summary,
+        }
+
     @app.post("/api/open-output-dir")
     def open_output_dir() -> dict[str, Any]:
         out_dir = proj_store.output_dir
@@ -278,33 +353,6 @@ def create_app(
             "counts": summary["counts"],
             "items": proj_store.list_items(status=status, query=q),
         }
-
-    @app.post("/api/items/reorder")
-    def reorder_items(body: ReorderRequest) -> dict[str, Any]:
-        if not proj_store.is_loaded():
-            raise HTTPException(status_code=400, detail="请先加载图片文件夹")
-        order = proj_store.reorder_items(body.filenames)
-        return {"ok": True, "order": order}
-
-    @app.post("/api/upload-files")
-    async def upload_files(files: list[UploadFile] = File(...)) -> dict[str, Any]:
-        cfg = cfg_store.load()
-        payloads: list[tuple[str, bytes]] = []
-        for f in files:
-            data = await f.read()
-            if f.filename and data is not None:
-                payloads.append((f.filename, data))
-        if not payloads:
-            raise HTTPException(status_code=400, detail="未收到有效文件")
-        res = proj_store.save_uploaded_files(
-            payloads,
-            fallback_input_dir=APP_ROOT / "photo",
-            output_subdir_name=cfg.output_subdir_name,
-            custom_output_dir=cfg.custom_output_dir,
-        )
-        if res["summary"].get("input_dir"):
-            cfg_store.add_recent_dir(res["summary"]["input_dir"])
-        return res
 
     @app.post("/api/items/{filename:path}/open-folder")
     def open_item_folder(filename: str) -> dict[str, Any]:

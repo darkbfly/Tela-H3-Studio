@@ -127,18 +127,19 @@
       <!-- Left: Thumbnail Grid -->
       <section class="grid-pane" id="gridPane">
         <div class="drop-overlay hidden" id="gridDropOverlay">
-          <div class="drop-overlay-box">📥 松手即可导入图片或同名 .txt 提示词到当前目录</div>
+          <div class="drop-overlay-box">
+            <span class="drop-icon">📥</span>
+            <strong>松开鼠标导入图片或提示词文件</strong>
+            <span>支持 PNG / JPG / WEBP / BMP 以及同名 .txt / .md</span>
+          </div>
         </div>
         <div class="empty-state" id="emptyState">
           <div class="empty-icon">🖼️</div>
           <h3>尚未加载图片文件夹</h3>
-          <p>点击上方「选择文件夹」、粘贴本地路径，或直接把图片拖到这里即可开始。</p>
+          <p>点击上方「选择文件夹」、粘贴本地图片目录，或直接将图片 / .txt 提示词文件拖到这里。</p>
         </div>
         <div class="image-grid" id="imageGrid"></div>
       </section>
-
-      <!-- Resizable Splitter -->
-      <div class="pane-resizer" id="paneResizer" title="左右拖动调整图片区与提示词面板宽度"></div>
 
       <!-- Right: Single-Image Refinement Panel -->
       <aside class="detail-pane" id="detailPane">
@@ -158,9 +159,8 @@
             </div>
           </div>
 
-          <div class="preview-box" id="previewBox" title="点击放大查看原图；可直接拖出图片到 Tela Studio 或桌面">
-            <img id="detailPreviewImg" alt="preview" draggable="true" />
-            <span class="preview-drag-hint">可拖出图片</span>
+          <div class="preview-box" id="previewBox" title="点击放大查看原图">
+            <img id="detailPreviewImg" alt="preview" />
           </div>
 
           <div class="error-banner hidden" id="detailErrorBanner"></div>
@@ -230,26 +230,22 @@
           <!-- English H3 Prompt -->
           <div class="panel-block">
             <div class="block-head">
-              <label for="detailPromptEn">英文 H3 提示词（支持拖入 .txt 或拖出到 Tela）</label>
+              <label for="detailPromptEn">英文 H3 提示词（保存至独立子文件夹 &lt;图片名&gt;/）</label>
               <div class="head-btns">
-                <span class="drag-handle" id="dragPromptEn" draggable="true" title="按住可直接把完整英文提示词拖进 Tela Studio 输入框">⠿ 拖出</span>
                 <button class="btn btn-xs" id="btnCopyEn">📋 复制英文</button>
                 <button class="btn btn-xs btn-primary-ghost" id="btnSaveEn">💾 保存手改</button>
               </div>
             </div>
-            <textarea id="detailPromptEn" class="mono-area droppable-prompt" rows="8" placeholder="生成后显示标准 MiniMax-H3 I2VA 英文提示词（也可直接拖入 .txt/.md 文件）..."></textarea>
+            <textarea id="detailPromptEn" class="mono-area" rows="8" placeholder="生成后显示标准 MiniMax-H3 I2VA 英文提示词..."></textarea>
           </div>
 
           <!-- Chinese Translation -->
           <div class="panel-block">
             <div class="block-head">
               <label for="detailPromptZh">中文对照翻译（方便审阅）</label>
-              <div class="head-btns">
-                <span class="drag-handle" id="dragPromptZh" draggable="true" title="按住可直接拖出中文翻译">⠿ 拖出</span>
-                <button class="btn btn-xs btn-primary-ghost" id="btnSaveZh">💾 保存手改</button>
-              </div>
+              <button class="btn btn-xs btn-primary-ghost" id="btnSaveZh">💾 保存手改</button>
             </div>
-            <textarea id="detailPromptZh" class="droppable-prompt" rows="6" placeholder="生成后显示中文对照翻译..."></textarea>
+            <textarea id="detailPromptZh" rows="6" placeholder="生成后显示中文对照翻译..."></textarea>
           </div>
         </div>
       </aside>

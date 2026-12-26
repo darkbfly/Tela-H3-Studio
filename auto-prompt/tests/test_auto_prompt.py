@@ -459,41 +459,29 @@ class TestWebAppEndToEnd(unittest.TestCase):
         self.assertEqual(len(item["optimized_prompts"]), 1)
         self.assertEqual(item["variants"][0]["optimized_user_prompt"], item["optimized_prompts"][0])
 
-    def test_drag_reorder_and_upload_files(self) -> None:
+    def test_upload_drag_and_drop_image_and_prompt(self) -> None:
         self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
-
-        # Reorder items: move shot_10.webp to the front
-        reord = self.client.post(
-            "/api/items/reorder",
-            json={"filenames": ["shot_10.webp", "shot_1.png", "shot_2.jpg"]},
-        )
-        self.assertEqual(reord.status_code, 200)
-        self.assertEqual(reord.json()["order"], ["shot_10.webp", "shot_1.png", "shot_2.jpg"])
-
-        # Reload folder -> custom order should persist
-        reloaded = self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
-        self.assertEqual(
-            [i["filename"] for i in reloaded.json()["items"]],
-            ["shot_10.webp", "shot_1.png", "shot_2.jpg"],
-        )
-
-        # Upload a dragged-in image + sidecar .txt prompt
         import io
+
         buf = io.BytesIO()
-        Image.new("RGB", (320, 240), color=(200, 100, 80)).save(buf, format="PNG")
-        up_res = self.client.post(
-            "/api/upload-files",
+        Image.new("RGB", (320, 240), color=(200, 100, 50)).save(buf, format="PNG")
+        img_bytes = buf.getvalue()
+        txt_bytes = "拖入的专属限定词：缓慢推进".encode("utf-8")
+
+        res = self.client.post(
+            "/api/project/upload",
             files=[
-                ("files", ("dragged_new.png", buf.getvalue(), "image/png")),
-                ("files", ("dragged_new.txt", "拖入的专属限定词".encode("utf-8"), "text/plain")),
+                ("files", ("dropped_shot.png", img_bytes, "image/png")),
+                ("files", ("dropped_shot.txt", txt_bytes, "text/plain")),
             ],
         )
-        self.assertEqual(up_res.status_code, 200)
-        self.assertEqual(up_res.json()["saved_images"], ["dragged_new.png"])
-        self.assertEqual(up_res.json()["saved_texts"], ["dragged_new.txt"])
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["added_images"], ["dropped_shot.png"])
+        self.assertEqual(data["updated_prompts"], ["dropped_shot.txt"])
 
-        new_item = self.client.get("/api/items/dragged_new.png").json()
-        self.assertEqual(new_item["custom_prompt"], "拖入的专属限定词")
+        uploaded = self.client.get("/api/items/dropped_shot.png").json()
+        self.assertEqual(uploaded["custom_prompt"], "拖入的专属限定词：缓慢推进")
 
 
 if __name__ == "__main__":
