@@ -207,7 +207,96 @@ export function classifyDroppedFile(f) {
   if (mime.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi|m4v|mpg|mpeg|ts|mts|flv|wmv)$/.test(name)) return 'video';
   if (mime.startsWith('audio/') || /\.(wav|mp3|m4a|flac|ogg|aac)$/.test(name)) return 'audio';
   if (mime.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif|tiff?|avif)$/.test(name)) return 'image';
+  if (mime.startsWith('text/') || /\.(txt|md|markdown|prompt)$/.test(name)) return 'text';
   return 'other';
+}
+
+function _decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function extractDroppedImageUrl(dt) {
+  if (!dt) return '';
+  const html = dt.getData?.('text/html') || '';
+  if (html) {
+    const m = html.match(/<img[^>]+src=["']([^"']+)["']/i);
+    if (m && m[1]) return _decodeHtmlEntities(m[1]).trim();
+  }
+  const uriList = dt.getData?.('text/uri-list') || '';
+  if (uriList) {
+    const line = uriList.split(/\r?\n/).map(s => s.trim()).find(s => s && !s.startsWith('#'));
+    if (line && (/^(https?:|data:image\/|blob:|\/)/i.test(line))) return line;
+  }
+  return '';
+}
+
+function _guessImageExtFromMime(mime) {
+  const m = String(mime || '').toLowerCase().split(';')[0].trim();
+  if (m === 'image/jpeg') return '.jpg';
+  if (m === 'image/webp') return '.webp';
+  if (m === 'image/gif') return '.gif';
+  if (m === 'image/bmp') return '.bmp';
+  if (m === 'image/avif') return '.avif';
+  if (m === 'image/tiff') return '.tiff';
+  return '.png';
+}
+
+async function uploadDroppedImageUrlToTarget(target, rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!target || !url) return;
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const mime = (blob.type || '').toLowerCase();
+    const isImgMime = mime.startsWith('image/');
+    const pathPart = (() => {
+      try { return new URL(url, window.location.href).pathname || ''; } catch { return ''; }
+    })();
+    const rawName = decodeURIComponent((pathPart.split('/').pop() || '').trim());
+    const hasImgExt = /\.(png|jpe?g|webp|bmp|gif|tiff?|avif)$/i.test(rawName);
+    if (!isImgMime && !hasImgExt) {
+      toast('拖入的链接不是有效图片');
+      return;
+    }
+    const baseName = rawName || `dropped-image${_guessImageExtFromMime(mime)}`;
+    const fileName = /\.[a-z0-9]{2,5}$/i.test(baseName)
+      ? baseName
+      : `${baseName}${_guessImageExtFromMime(mime)}`;
+    const file = new File([blob], fileName, { type: isImgMime ? mime : 'image/png' });
+    await uploadFilesToTarget(target, [file]);
+  } catch {
+    toast('无法直接读取跨站图片，请先保存到本地后再拖入');
+  }
+}
+
+function applyPromptTextToTextarea(ta, text, { sourceName = '', mode = 'replace' } = {}) {
+  if (!ta) return;
+  const cleaned = String(text || '').replace(/^\uFEFF/, '');
+  const nextVal = sourceName ? cleaned.trim() : cleaned;
+  if (mode === 'insert') {
+    const cur = ta.value || '';
+    if (!cur.trim()) {
+      ta.value = nextVal.trim();
+    } else {
+      const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : cur.length;
+      const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : cur.length;
+      ta.value = cur.slice(0, start) + nextVal + cur.slice(end);
+    }
+  } else {
+    ta.value = nextVal;
+  }
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  if (ta.id === 'bVidPrompt' || ta.id === 'pVidPrompt') {
+    updateDialogueHint();
+    refreshDialogueHighlights();
+  }
+  if (sourceName) toast(`已拖入提示词：${sourceName}`);
 }
 
 export function acceptDroppedFile(target, f) {
@@ -279,6 +368,37 @@ export function bindDropZones() {
   const clearDrop = () => {
     if (activeDrop) { activeDrop.classList.remove('dragover', 'drag-over'); activeDrop = null; }
   };
+  const findPromptDropTarget = (node, { includeCard = false } = {}) => {
+    const el = (node && (node.nodeType === 1 || typeof node.closest === 'function')) ? node : node?.parentElement;
+    if (!el || activeRefDrag) return null;
+    const expandTa = el.closest?.('#promptExpandTextarea');
+    if (expandTa) return { drop: expandTa, ta: expandTa, cls: 'dragover', kind: 'prompt' };
+    const bWrap = el.closest?.('#bVidPromptHighlightWrap');
+    if (bWrap) {
+      const ta = document.getElementById('bVidPrompt');
+      return ta ? { drop: bWrap, ta, cls: 'dragover', kind: 'prompt' } : null;
+    }
+    const pWrap = el.closest?.('#pVidPromptHighlightWrap');
+    if (pWrap) {
+      const ta = document.getElementById('pVidPrompt');
+      return ta ? { drop: pWrap, ta, cls: 'dragover', kind: 'prompt' } : null;
+    }
+    if (includeCard) {
+      const bCard = el.closest?.('#bVidPromptCard');
+      if (bCard) {
+        const box = document.getElementById('bVidPromptHighlightWrap') || document.getElementById('bVidPrompt');
+        const ta = document.getElementById('bVidPrompt');
+        return (box && ta) ? { drop: box, ta, cls: 'dragover', kind: 'prompt' } : null;
+      }
+      const pCard = el.closest?.('#pVidPromptWrap');
+      if (pCard) {
+        const box = document.getElementById('pVidPromptHighlightWrap') || document.getElementById('pVidPrompt');
+        const ta = document.getElementById('pVidPrompt');
+        return (box && ta) ? { drop: box, ta, cls: 'dragover', kind: 'prompt' } : null;
+      }
+    }
+    return null;
+  };
   const findDropTarget = (node) => {
     const el = (node && (node.nodeType === 1 || typeof node.closest === 'function')) ? node : node?.parentElement;
     if (!el || activeRefDrag) return null;
@@ -286,6 +406,8 @@ export function bindDropZones() {
     if (swapExtraDrop) return { drop: swapExtraDrop, target: 'swapExtra', cls: 'drag-over' };
     const shotsGlobalDrop = el.closest?.('#bShotsGlobalRefsBox, #pShotsGlobalRefsBox');
     if (shotsGlobalDrop) return { drop: shotsGlobalDrop, target: 'shotsGlobalRef', cls: 'drag-over' };
+    const vidMultiList = el.closest?.('#bVidMultiList, #pVidMultiList');
+    if (vidMultiList) return { drop: vidMultiList, target: 'vidMulti', cls: 'drag-over' };
     const drop = el.closest?.('.drop[onclick*="pickFile("]');
     if (drop) {
       const m = (drop.getAttribute('onclick') || '').match(/pickFile\('([^']+)'\)/);
@@ -301,25 +423,73 @@ export function bindDropZones() {
     Array.from(dt.types || []).some(t => t === 'Files' || t === 'application/x-moz-file')
     || Array.from(dt.items || []).some(it => it?.kind === 'file')
   );
+  const hasDroppedText = (dt) => !activeRefDrag && !!dt && (
+    Array.from(dt.types || []).some(t => t === 'text/plain' || t === 'text/uri-list' || t === 'text/html')
+  );
+  const hasDroppedUrlOrHtml = (dt) => !activeRefDrag && !!dt && (
+    Array.from(dt.types || []).some(t => t === 'text/uri-list' || t === 'text/html')
+  );
 
   document.addEventListener('dragenter', (e) => {
-    if (!hasFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    const hit = findDropTarget(e.target);
-    if (activeDrop && activeDrop !== hit?.drop) clearDrop();
-    if (hit) { activeDrop = hit.drop; activeDrop.classList.add(hit.cls); }
+    const dt = e.dataTransfer;
+    if (hasFiles(dt)) {
+      e.preventDefault();
+      const hit = findPromptDropTarget(e.target, { includeCard: true }) || findDropTarget(e.target);
+      if (activeDrop && activeDrop !== hit?.drop) clearDrop();
+      if (hit) { activeDrop = hit.drop; activeDrop.classList.add(hit.cls); }
+      return;
+    }
+    if (!activeRefDrag) {
+      const pHit = findPromptDropTarget(e.target);
+      if (pHit && hasDroppedText(dt)) {
+        if (e.target !== pHit.ta) e.preventDefault();
+        if (activeDrop && activeDrop !== pHit.drop) clearDrop();
+        activeDrop = pHit.drop;
+        activeDrop.classList.add(pHit.cls);
+        return;
+      }
+      const mHit = findDropTarget(e.target);
+      if (mHit && hasDroppedUrlOrHtml(dt)) {
+        e.preventDefault();
+        if (activeDrop && activeDrop !== mHit.drop) clearDrop();
+        activeDrop = mHit.drop;
+        activeDrop.classList.add(mHit.cls);
+      }
+    }
   });
   document.addEventListener('dragover', (e) => {
-    if (!hasFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    const hit = findDropTarget(e.target);
-    if (activeDrop && activeDrop !== hit?.drop) clearDrop();
-    if (hit) {
-      e.dataTransfer.dropEffect = 'copy';
-      activeDrop = hit.drop;
-      activeDrop.classList.add(hit.cls);
-    } else {
-      e.dataTransfer.dropEffect = 'none';
+    const dt = e.dataTransfer;
+    if (hasFiles(dt)) {
+      e.preventDefault();
+      const hit = findPromptDropTarget(e.target, { includeCard: true }) || findDropTarget(e.target);
+      if (activeDrop && activeDrop !== hit?.drop) clearDrop();
+      if (hit) {
+        dt.dropEffect = 'copy';
+        activeDrop = hit.drop;
+        activeDrop.classList.add(hit.cls);
+      } else {
+        dt.dropEffect = 'none';
+      }
+      return;
+    }
+    if (!activeRefDrag) {
+      const pHit = findPromptDropTarget(e.target);
+      if (pHit && hasDroppedText(dt)) {
+        if (e.target !== pHit.ta) e.preventDefault();
+        dt.dropEffect = 'copy';
+        if (activeDrop && activeDrop !== pHit.drop) clearDrop();
+        activeDrop = pHit.drop;
+        activeDrop.classList.add(pHit.cls);
+        return;
+      }
+      const mHit = findDropTarget(e.target);
+      if (mHit && hasDroppedUrlOrHtml(dt)) {
+        e.preventDefault();
+        dt.dropEffect = 'copy';
+        if (activeDrop && activeDrop !== mHit.drop) clearDrop();
+        activeDrop = mHit.drop;
+        activeDrop.classList.add(mHit.cls);
+      }
     }
   });
   document.addEventListener('dragleave', (e) => {
@@ -327,16 +497,62 @@ export function bindDropZones() {
       clearDrop();
     }
   });
-  document.addEventListener('drop', (e) => {
-    const hit = findDropTarget(e.target);
+  document.addEventListener('dragend', clearDrop);
+  document.addEventListener('drop', async (e) => {
+    const dt = e.dataTransfer;
+    const filesMode = hasFiles(dt);
+    const pHit = findPromptDropTarget(e.target, { includeCard: filesMode });
+    const mHit = findDropTarget(e.target);
     clearDrop();
-    if (!hasFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const files = e.dataTransfer?.files;
-    if (!files?.length) return;
-    if (!hit) { toast('请将文件拖入虚线上传框内'); return; }
-    uploadFilesToTarget(hit.target, files);
+    if (filesMode) {
+      e.preventDefault();
+      e.stopPropagation();
+      const files = Array.from(dt?.files || []);
+      if (!files.length) return;
+      if (pHit) {
+        const txtFile = files.find(f => classifyDroppedFile(f) === 'text');
+        if (!txtFile) {
+          toast('提示词框仅支持拖入文本文件（.txt / .md）');
+          return;
+        }
+        try {
+          const text = await txtFile.text();
+          applyPromptTextToTextarea(pHit.ta, text, { sourceName: txtFile.name, mode: 'replace' });
+        } catch (err) {
+          toast(`读取提示词文件失败：${err?.message || err}`);
+        }
+        return;
+      }
+      if (!mHit) { toast('请将文件拖入虚线上传框或提示词框内'); return; }
+      uploadFilesToTarget(mHit.target, files);
+      return;
+    }
+    if (!activeRefDrag) {
+      if (pHit && hasDroppedText(dt)) {
+        if (e.target !== pHit.ta) {
+          e.preventDefault();
+          e.stopPropagation();
+          const txt = dt.getData?.('text/plain') || '';
+          if (txt.trim()) applyPromptTextToTextarea(pHit.ta, txt, { mode: 'insert' });
+        } else {
+          setTimeout(() => {
+            if (pHit.ta.id === 'bVidPrompt' || pHit.ta.id === 'pVidPrompt') {
+              updateDialogueHint();
+              refreshDialogueHighlights();
+            }
+          }, 0);
+        }
+        return;
+      }
+      if (mHit && hasDroppedUrlOrHtml(dt)) {
+        const imgUrl = extractDroppedImageUrl(dt);
+        if (imgUrl) {
+          e.preventDefault();
+          e.stopPropagation();
+          uploadDroppedImageUrlToTarget(mHit.target, imgUrl);
+        }
+      }
+    }
   });
 }
 

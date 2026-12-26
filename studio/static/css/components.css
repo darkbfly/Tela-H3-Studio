@@ -847,7 +847,20 @@ html[data-theme="dark"] .swap-ai-inputs-box { background: #0E1522; border-color:
 html[data-theme="dark"] .swap-ai-chip { background: #162033; border-color: #2C3C55; color: #CBD5E1; }
 
 /* Dialogue Highlight Overlay & Hint Bar (PR #54) */
-.prompt-highlight-wrap { position: relative; width: 100%; }
+.prompt-highlight-wrap { position: relative; width: 100%; border-radius: 9px; }
+.prompt-highlight-wrap.dragover textarea,
+textarea.dragover {
+  border-color: var(--blue);
+  background: var(--blue-s);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+}
+#bVidMultiList.drag-over,
+#pVidMultiList.drag-over {
+  border: 1.5px dashed var(--blue);
+  border-radius: 10px;
+  padding: 6px;
+  background: var(--blue-s);
+}
 .prompt-highlight-wrap.is-dh-on.has-val textarea {
   color: transparent;
   caret-color: var(--ink);
