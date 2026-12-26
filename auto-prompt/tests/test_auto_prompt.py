@@ -459,30 +459,6 @@ class TestWebAppEndToEnd(unittest.TestCase):
         self.assertEqual(len(item["optimized_prompts"]), 1)
         self.assertEqual(item["variants"][0]["optimized_user_prompt"], item["optimized_prompts"][0])
 
-    def test_upload_drag_and_drop_image_and_prompt(self) -> None:
-        self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
-        import io
-
-        buf = io.BytesIO()
-        Image.new("RGB", (320, 240), color=(200, 100, 50)).save(buf, format="PNG")
-        img_bytes = buf.getvalue()
-        txt_bytes = "拖入的专属限定词：缓慢推进".encode("utf-8")
-
-        res = self.client.post(
-            "/api/project/upload",
-            files=[
-                ("files", ("dropped_shot.png", img_bytes, "image/png")),
-                ("files", ("dropped_shot.txt", txt_bytes, "text/plain")),
-            ],
-        )
-        self.assertEqual(res.status_code, 200)
-        data = res.json()
-        self.assertEqual(data["added_images"], ["dropped_shot.png"])
-        self.assertEqual(data["updated_prompts"], ["dropped_shot.txt"])
-
-        uploaded = self.client.get("/api/items/dropped_shot.png").json()
-        self.assertEqual(uploaded["custom_prompt"], "拖入的专属限定词：缓慢推进")
-
 
 if __name__ == "__main__":
     unittest.main()

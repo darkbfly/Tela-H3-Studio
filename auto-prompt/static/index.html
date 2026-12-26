@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Auto-Prompt · H3 批量看图写词工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=4" />
+  <link rel="stylesheet" href="/static/style.css?v=3" />
 </head>
 <body>
   <div class="app-shell">
@@ -126,17 +126,10 @@
     <main class="workspace">
       <!-- Left: Thumbnail Grid -->
       <section class="grid-pane" id="gridPane">
-        <div class="drop-overlay hidden" id="gridDropOverlay">
-          <div class="drop-overlay-box">
-            <span class="drop-icon">📥</span>
-            <strong>松开鼠标导入图片或提示词文件</strong>
-            <span>支持 PNG / JPG / WEBP / BMP 以及同名 .txt / .md</span>
-          </div>
-        </div>
         <div class="empty-state" id="emptyState">
           <div class="empty-icon">🖼️</div>
           <h3>尚未加载图片文件夹</h3>
-          <p>点击上方「选择文件夹」、粘贴本地图片目录，或直接将图片 / .txt 提示词文件拖到这里。</p>
+          <p>点击上方「选择文件夹」或粘贴本地图片目录，即可浏览缩略图、多选系统提示词、开启 AI 优化用户词并批量生成。</p>
         </div>
         <div class="image-grid" id="imageGrid"></div>
       </section>
@@ -350,6 +343,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>
