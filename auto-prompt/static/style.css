@@ -555,16 +555,16 @@ textarea {
 }
 
 /* Large Image Detail Modal (Left: Original Image, Right: Prompts) */
-.detail-modal-backdrop {
+.modal-backdrop.detail-modal-backdrop {
   z-index: 90;
-  padding: 8px;
+  padding: 12px;
 }
 
-.detail-modal-dialog {
-  width: 98vw;
-  height: 96vh;
-  max-width: none;
-  max-height: none;
+.modal-dialog.detail-modal-dialog {
+  width: 90vw;
+  height: 92vh;
+  max-width: 96vw;
+  max-height: 96vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
