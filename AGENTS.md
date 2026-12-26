@@ -19,10 +19,12 @@ description: Tela-H3-Studio 本地 fork 开发与完整性签名规范
 - 如未修改 `PROTECTED_RELATIVE_PATHS` 内的文件，可按需跳过重签，或由用户确认是否统一重签。
 - 注意：执行 `tools/sign_integrity.py` 会更新 `.keys/studio_integrity_private.json`（本地私钥，切勿提交到公开仓库）、`studio/core/integrity_guard.py` 中的 `PUBLIC_MODULUS_N_HEX` 和 `studio/integrity_manifest.json`。
 
-## 修改完成后自动 Git 提交
+## 修改完成后自动测试、提交并推送
 
-- 每次完成代码修改并通过必要的校验（如相关单元测试、JS 语法检查；若修改了受保护文件则先完成重新签名与完整性校验）后，自动执行本地 `git` 提交（仅 `commit`，不自动 `push`）：
-  1. 先用 `git status -s` 确认待提交文件，确保不含 `.keys/`、本地私钥或临时文件。
-  2. 执行 `git add -A` 并使用简洁的 conventional commit 信息提交（如 `feat: ...` / `fix: ...`）。
-  3. 在最终回复中附上提交哈希（`commit` ID）和简要变更统计。
-- 如用户明确说明暂不提交，或当前只是只读排查/问答而无文件改动，则跳过提交。
+- 每次完成代码修改后，必须先执行实际测试与校验，**全部通过后再自动 `git commit` 并 `git push`**：
+  1. **运行测试与校验**：根据改动范围运行对应的单元测试（如 `python3 -m unittest` / `pytest` / `node --test`）与语法检查（如 `python3 -m py_compile`、`node --check`）；若修改了 `PROTECTED_RELATIVE_PATHS` 内的受保护文件，须先完成重新签名与完整性校验。
+  2. **失败或未完成测试不得自动推送**：若测试失败，先修复并重跑；若因环境缺少测试依赖等原因无法完成测试，先尝试安装或明确告知用户阻塞原因，未获确认前不要跳过测试直接推送。
+  3. **安全检查并提交**：用 `git status -s` 确认待提交文件，确保不含 `.keys/`、本地私钥或临时文件；执行 `git add -A` 并使用简洁的 conventional commit 信息提交（如 `feat: ...` / `fix: ...`）。
+  4. **自动推送**：执行 `git push` 将提交推送到当前跟踪的远端分支（若远端未配置或推送失败，保留本地提交并说明原因）。
+  5. **汇报结果**：在最终回复中附上测试结果摘要、提交哈希（`commit` ID）、简要变更统计以及推送结果。
+- 如用户明确说明暂不提交/暂不推送，或当前只是只读排查/问答而无文件改动，则跳过提交与推送。
