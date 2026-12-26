@@ -52,6 +52,7 @@ class AppConfig:
     global_user_prompt: str = ""
     custom_prompt_mode: str = "append"  # "append" | "override"
     optimize_user_prompt: bool = False
+    auto_optimize_custom_prompt: bool = False
     variants_per_prompt: int = 1
     auto_retry_on_format_warning: bool = True
     selected_system_prompts: list[str] = field(

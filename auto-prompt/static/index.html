@@ -162,8 +162,14 @@
           <!-- Stage 0: Per-image Original Custom Constraint -->
           <div class="panel-block">
             <div class="block-head">
-              <label for="detailCustomPrompt">该图原始专属限定词（排队中修改也会实时生效）</label>
-              <span class="badge-subtle" id="detailModeBadge">追加到全局词</span>
+              <label for="detailCustomPrompt">该图原始专属限定词</label>
+              <div class="head-btns" style="align-items: center;">
+                <label class="checkbox-inline checkbox-highlight" style="padding: 2px 7px;" title="系统开关：打开后保存该图专属限定词时自动调用 AI 优化，且生成 H3 时自动先优化用户词">
+                  <input type="checkbox" id="chkAutoOptimizeCustom" />
+                  <span>✨ AI 自动优化</span>
+                </label>
+                <span class="badge-subtle" id="detailModeBadge">追加到全局词</span>
+              </div>
             </div>
             <textarea id="detailCustomPrompt" rows="3" placeholder="例如：镜头缓慢推进，人物微微抬头微笑，风吹动发丝，背景保持静止..."></textarea>
             <div class="block-actions">
@@ -289,6 +295,10 @@
               <input type="checkbox" id="cfgAutoRetry" />
               <span>H3 格式体检异常（缺段头/截断）时自动重试 1 次</span>
             </label>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="cfgAutoOptimizeCustom" />
+              <span>开启「该图原始专属限定词」AI 自动优化（保存或生成时自动优化）</span>
+            </label>
           </div>
         </div>
 
@@ -333,6 +343,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

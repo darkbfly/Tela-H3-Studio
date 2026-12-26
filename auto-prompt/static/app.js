@@ -74,6 +74,7 @@
     $("globalPromptQuick").value = cfg.global_user_prompt || "";
     $("customPromptMode").value = cfg.custom_prompt_mode || "append";
     $("chkOptimizeUserPrompt").checked = Boolean(cfg.optimize_user_prompt);
+    $("chkAutoOptimizeCustom").checked = Boolean(cfg.auto_optimize_custom_prompt);
     $("selVariantsCount").value = String(cfg.variants_per_prompt || 1);
     $("chkAutoStopStrata").checked = Boolean(cfg.auto_stop_strata_after_batch);
     $("detailModeBadge").textContent =
@@ -104,7 +105,10 @@
     const selCount = Math.max(1, selected.size);
     const varCount = Number($("selVariantsCount").value) || 1;
     const total = selCount * varCount;
-    const optTag = $("chkOptimizeUserPrompt").checked ? "（含 AI 优化用户词）" : "";
+    const optTag =
+      $("chkOptimizeUserPrompt").checked || $("chkAutoOptimizeCustom").checked
+        ? "（含 AI 优化用户词）"
+        : "";
     $("presetSummary").textContent = `每图生成 ${total} 条${optTag}`;
   }
 
@@ -117,6 +121,7 @@
           global_user_prompt: $("globalPromptQuick").value,
           custom_prompt_mode: $("customPromptMode").value,
           optimize_user_prompt: $("chkOptimizeUserPrompt").checked,
+          auto_optimize_custom_prompt: $("chkAutoOptimizeCustom").checked,
           variants_per_prompt: Number($("selVariantsCount").value) || 1,
           auto_stop_strata_after_batch: $("chkAutoStopStrata").checked,
           ...extraPatch,
@@ -558,6 +563,7 @@
     $("cfgAutoStart").checked = Boolean(cfg.auto_start_strata);
     $("cfgAutoStop").checked = Boolean(cfg.auto_stop_strata_after_batch);
     $("cfgAutoRetry").checked = cfg.auto_retry_on_format_warning !== false;
+    $("cfgAutoOptimizeCustom").checked = Boolean(cfg.auto_optimize_custom_prompt);
 
     syncModalPromptSelect((cfg.selected_system_prompts || [])[0] || "");
     $("cfgOptimizerPrompt").value = state.optimizerPrompt || "";
@@ -577,6 +583,7 @@
         auto_start_strata: $("cfgAutoStart").checked,
         auto_stop_strata_after_batch: $("cfgAutoStop").checked,
         auto_retry_on_format_warning: $("cfgAutoRetry").checked,
+        auto_optimize_custom_prompt: $("cfgAutoOptimizeCustom").checked,
       };
       await api("/api/config", { method: "PUT", body: JSON.stringify(patch) });
 
@@ -627,6 +634,22 @@
     $("globalPromptQuick").addEventListener("input", () => scheduleQuickConfigSave());
     $("customPromptMode").addEventListener("change", () => scheduleQuickConfigSave());
     $("chkOptimizeUserPrompt").addEventListener("change", () => scheduleQuickConfigSave());
+    $("chkAutoOptimizeCustom").addEventListener("change", () => {
+      scheduleQuickConfigSave();
+      const enabled = $("chkAutoOptimizeCustom").checked;
+      toast(enabled ? "已开启：保存限定词或生成时自动 AI 优化" : "已关闭：限定词自动 AI 优化");
+      if (enabled && state.activeFilename && $("detailCustomPrompt").value.trim()) {
+        // If user just turned ON the switch while viewing an image with a custom prompt, trigger optimization right away
+        saveDetailFields({ custom_prompt: $("detailCustomPrompt").value }, true).then(() =>
+          api("/api/queue/single", {
+            method: "POST",
+            body: JSON.stringify({ filename: state.activeFilename, action: "optimize_only" }),
+          })
+            .then(() => refreshQueueStatus())
+            .catch(() => {})
+        );
+      }
+    });
     $("selVariantsCount").addEventListener("change", () => scheduleQuickConfigSave());
     $("chkAutoStopStrata").addEventListener("change", () => scheduleQuickConfigSave());
 
@@ -835,9 +858,22 @@
       if (item) renderDetail(item, false);
     });
 
-    $("btnSaveCustom").addEventListener("click", () =>
-      saveDetailFields({ custom_prompt: $("detailCustomPrompt").value })
-    );
+    $("btnSaveCustom").addEventListener("click", async () => {
+      const val = $("detailCustomPrompt").value;
+      const saved = await saveDetailFields({ custom_prompt: val });
+      if (saved && $("chkAutoOptimizeCustom").checked && val.trim()) {
+        try {
+          await api("/api/queue/single", {
+            method: "POST",
+            body: JSON.stringify({ filename: state.activeFilename, action: "optimize_only" }),
+          });
+          toast(`已自动加入 AI 优化用户词: ${state.activeFilename}`);
+          await refreshQueueStatus();
+        } catch (err) {
+          toast(`自动优化失败: ${err.message}`, "err");
+        }
+      }
+    });
     $("btnSaveOptPrompts").addEventListener("click", () =>
       saveDetailFields({ optimized_prompts: collectOptimizedPromptsFromUI() })
     );

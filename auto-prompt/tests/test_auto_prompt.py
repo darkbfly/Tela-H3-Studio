@@ -434,6 +434,31 @@ class TestWebAppEndToEnd(unittest.TestCase):
         self._wait_queue_idle()
         self.assertEqual(self.client.get("/api/items/shot_2.jpg").json()["warnings"], [])
 
+    def test_auto_optimize_custom_prompt_switch(self) -> None:
+        self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
+        res = self.client.put(
+            "/api/config",
+            json={
+                "optimize_user_prompt": False,
+                "auto_optimize_custom_prompt": True,
+                "variants_per_prompt": 1,
+                "selected_system_prompts": ["01_H3标准电影_I2VA.md"],
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["auto_optimize_custom_prompt"])
+
+        # Generating shot_1.png with auto_optimize_custom_prompt=True triggers Stage 1 automatically
+        self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_1.png", "action": "generate"},
+        )
+        self._wait_queue_idle()
+        self.assertEqual(len(self.mock_strata.opt_calls), 1)
+        item = self.client.get("/api/items/shot_1.png").json()
+        self.assertEqual(len(item["optimized_prompts"]), 1)
+        self.assertEqual(item["variants"][0]["optimized_user_prompt"], item["optimized_prompts"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

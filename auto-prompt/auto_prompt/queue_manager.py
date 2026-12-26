@@ -516,10 +516,14 @@ class QueueManager:
         count = max(1, int(cfg.variants_per_prompt))
 
         opt_ideas: list[str] = []
+        should_optimize = bool(cfg.optimize_user_prompt or getattr(cfg, "auto_optimize_custom_prompt", False))
         if task.use_existing_optimized and item.optimized_prompts:
             opt_ideas = list(item.optimized_prompts)
             self._log(f"复用已审阅的 {len(opt_ideas)} 条优化用户词: {item.filename}")
-        elif cfg.optimize_user_prompt:
+        elif should_optimize and getattr(cfg, "auto_optimize_custom_prompt", False) and item.optimized_prompts and not cfg.optimize_user_prompt:
+            opt_ideas = list(item.optimized_prompts)
+            self._log(f"复用已自动优化的 {len(opt_ideas)} 条用户词: {item.filename}")
+        elif should_optimize:
             self._set_stage(f"阶段 1：AI 优化用户词（{count} 条）")
             self._log(f"阶段 1 优化用户词: {item.filename}（目标 {count} 条）")
             optimizer_sys = self.config_store.read_optimizer_prompt()
