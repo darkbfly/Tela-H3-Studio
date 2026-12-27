@@ -92,6 +92,43 @@ def build_generation_payload(
     return "/api/generate/video", payload
 
 
+def build_draft_payload(
+    *,
+    mode: str,
+    media: dict[str, Any] | None,
+    prompt_en: str,
+    recipe_id: str = "",
+    recipe_name: str = "",
+    aspect: str = "",
+    seconds: float | None = None,
+    source: str = "auto-prompt",
+) -> tuple[str, dict[str, Any]]:
+    """Build (endpoint, payload) for Tela-H3-Studio workflow draft prefill (no enqueue)."""
+    norm_mode = normalize_tela_mode(mode)
+    payload: dict[str, Any] = {
+        "source": source,
+        "mode": norm_mode,
+        "prompt": prompt_en,
+        "recipe_id": (recipe_id or "").strip(),
+        "recipe_name": (recipe_name or "").strip(),
+        "keep_raw": True,
+    }
+    if aspect and aspect.strip():
+        payload["aspect"] = aspect.strip()
+    if norm_mode != "image" and seconds is not None:
+        payload["seconds"] = max(0.5, min(600.0, float(seconds)))
+    if isinstance(media, dict) and (media.get("path") or media.get("url")):
+        payload["media"] = {
+            "path": str(media.get("path") or "").strip(),
+            "url": str(media.get("url") or "").strip(),
+            "thumb_url": str(media.get("thumb_url") or "").strip(),
+            "orig_name": str(media.get("orig_name") or "").strip(),
+            "media_type": str(media.get("media_type") or "image").strip() or "image",
+            "meta": media.get("meta") if isinstance(media.get("meta"), dict) else None,
+        }
+    return "/api/workflow/draft", payload
+
+
 class TelaClient:
     """Thin HTTP client talking to a local or LAN Tela-H3-Studio instance."""
 
@@ -174,7 +211,7 @@ class TelaClient:
             "error": "",
         }
 
-    def upload_image(self, base_url: str, image_path: Path, *, timeout: float = 30.0) -> str:
+    def upload_image_info(self, base_url: str, image_path: Path, *, timeout: float = 30.0) -> dict[str, Any]:
         if not image_path.is_file():
             raise TelaClientError(f"找不到要发送的图片文件: {image_path}")
         url = f"{self._base(base_url)}/api/upload"
@@ -195,10 +232,22 @@ class TelaClient:
             data = resp.json()
         except Exception as exc:
             raise TelaClientError(f"Tela 上传响应不是有效 JSON: {exc}") from exc
-        uploaded_path = str(data.get("path") or "").strip() if isinstance(data, dict) else ""
+        if not isinstance(data, dict):
+            raise TelaClientError("Tela 上传响应格式无效")
+        uploaded_path = str(data.get("path") or "").strip()
         if not uploaded_path:
             raise TelaClientError("Tela 上传成功但未返回文件路径 (path)")
-        return uploaded_path
+        return {
+            "path": uploaded_path,
+            "url": str(data.get("url") or "").strip(),
+            "thumb_url": str(data.get("thumb_url") or "").strip(),
+            "orig_name": str(data.get("orig_name") or image_path.name).strip(),
+            "media_type": str(data.get("media_type") or "image").strip() or "image",
+            "meta": data.get("meta") if isinstance(data.get("meta"), dict) else None,
+        }
+
+    def upload_image(self, base_url: str, image_path: Path, *, timeout: float = 30.0) -> str:
+        return self.upload_image_info(base_url, image_path, timeout=timeout)["path"]
 
     def send_prompt_and_image(
         self,
@@ -221,54 +270,51 @@ class TelaClient:
         target_aspect = (aspect or cfg.tela_aspect or "16:9").strip()
         target_seconds = cfg.tela_seconds if seconds is None else float(seconds)
 
-        recipe_params: dict[str, Any] | None = None
         recipe_name = ""
         if target_recipe_id:
             recipes = self.list_recipes(base, timeout=5.0)
             matched = next((r for r in recipes if r["id"] == target_recipe_id), None)
             if matched is None:
                 raise TelaClientError(f"在 Tela Studio 中未找到指定配方: {target_recipe_id}")
-            recipe_params = matched.get("params") or {}
             recipe_name = matched.get("name") or target_recipe_id
 
-        uploaded_path = self.upload_image(base, image_path)
-        endpoint, payload = build_generation_payload(
+        media_info = self.upload_image_info(base, image_path)
+        endpoint, payload = build_draft_payload(
             mode=target_mode,
-            uploaded_path=uploaded_path,
+            media=media_info,
             prompt_en=clean_prompt,
+            recipe_id=target_recipe_id,
+            recipe_name=recipe_name,
             aspect=target_aspect,
             seconds=target_seconds,
-            recipe_params=recipe_params,
         )
 
         url = f"{base}{endpoint}"
         try:
             resp = self._session.post(url, json=payload, timeout=30.0)
         except requests.RequestException as exc:
-            raise TelaClientError(f"提交任务到 Tela Studio 失败 ({url}): {exc}") from exc
+            raise TelaClientError(f"发送草稿到 Tela Studio 失败 ({url}): {exc}") from exc
         if resp.status_code >= 400:
-            raise TelaClientError(f"Tela 提交任务失败: {_extract_error_detail(resp)}")
+            raise TelaClientError(f"Tela 接收工作流草稿失败: {_extract_error_detail(resp)}")
         try:
             data = resp.json()
         except Exception as exc:
-            raise TelaClientError(f"Tela 任务响应不是有效 JSON: {exc}") from exc
+            raise TelaClientError(f"Tela 草稿响应不是有效 JSON: {exc}") from exc
 
-        tasks = data.get("tasks") if isinstance(data, dict) else []
-        task_ids = [
-            str(t.get("id") or t.get("task_id") or "")
-            for t in (tasks if isinstance(tasks, list) else [])
-            if isinstance(t, dict) and (t.get("id") or t.get("task_id"))
-        ]
-        queued = int(data.get("queued") or len(task_ids) or 1) if isinstance(data, dict) else 1
+        draft_id = data.get("draft_id") if isinstance(data, dict) else None
+        pending_count = int(data.get("pending_count") or 1) if isinstance(data, dict) else 1
 
         return {
             "ok": True,
+            "staged": True,
             "base_url": base,
             "endpoint": endpoint,
             "mode": target_mode,
             "recipe_id": target_recipe_id,
             "recipe_name": recipe_name,
-            "upload_path": uploaded_path,
-            "queued": queued,
-            "task_ids": task_ids,
+            "upload_path": media_info["path"],
+            "draft_id": draft_id,
+            "pending_count": pending_count,
+            "queued": 0,
+            "task_ids": [],
         }

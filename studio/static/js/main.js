@@ -55,6 +55,7 @@ import {
   loadRecipes,
   schedulePreview,
 } from './workspaces/preflight-queue.js';
+import { startWorkflowDraftWatch } from './workspaces/workflow-draft.js';
 import { initPresetWorkshop } from './workspaces/preset-workshop.js';
 import './workspaces/preset-workshop-io.js';
 import { initBeginnerWizard } from './workspaces/beginner-wizard.js';
@@ -113,6 +114,7 @@ export async function bootStudioApp() {
   schedulePreview(true);
   syncLayoutStickyOffsets();
   startHwWatch();
+  startWorkflowDraftWatch();
   if (store.appStatus?.config?.auto_check_update !== false) {
     checkStudioUpdate(false, { silent: true });
   }

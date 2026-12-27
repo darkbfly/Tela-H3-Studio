@@ -11,6 +11,7 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any
 from urllib.parse import quote, unquote
@@ -18,6 +19,7 @@ import uuid
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from studio.compilers.media_grid import validate_knots_csv
 from studio.core.config_store import (
@@ -585,7 +587,129 @@ def api_open_folder() -> dict[str, Any]:
     return {"ok": True, "path": str(out_dir)}
 
 
+# ---------------- Workflow Draft Inbox (Prefill Without Enqueue) ----------------
+
+_WORKFLOW_DRAFT_LOCK = threading.Lock()
+_WORKFLOW_DRAFTS: list[dict[str, Any]] = []
+_WORKFLOW_DRAFT_SEQ = 0
+_WORKFLOW_DRAFT_MAX_PENDING = 20
+_VALID_DRAFT_MODES = frozenset({"video_fl2va", "video_multiref", "image"})
+
+
+class WorkflowDraftMedia(BaseModel):
+    path: str = ""
+    url: str = ""
+    thumb_url: str = ""
+    orig_name: str = ""
+    media_type: str = "image"
+    meta: dict[str, Any] | None = None
+
+
+class WorkflowDraftReq(BaseModel):
+    source: str = "external"
+    mode: str = "video_fl2va"
+    prompt: str = ""
+    recipe_id: str = ""
+    recipe_name: str = ""
+    aspect: str = ""
+    seconds: float | None = None
+    keep_raw: bool = True
+    media: WorkflowDraftMedia | None = None
+    title: str = ""
+
+
+def clear_workflow_drafts() -> None:
+    """Clear in-memory pending workflow drafts (primarily for tests)."""
+    global _WORKFLOW_DRAFT_SEQ
+    with _WORKFLOW_DRAFT_LOCK:
+        _WORKFLOW_DRAFTS.clear()
+        _WORKFLOW_DRAFT_SEQ = 0
+
+
+@router.post("/api/workflow/draft")
+def api_create_workflow_draft(req: WorkflowDraftReq) -> dict[str, Any]:
+    """Store a workflow draft for the open UI to prefill without enqueuing execution."""
+    global _WORKFLOW_DRAFT_SEQ
+    prompt = (req.prompt or "").strip()
+    media_dict = req.media.model_dump() if req.media is not None else None
+    has_media = bool(media_dict and (media_dict.get("path") or media_dict.get("url")))
+    if not prompt and not has_media:
+        raise HTTPException(status_code=400, detail="提示词与素材不能同时为空")
+
+    mode_norm = (req.mode or "").strip().lower()
+    if mode_norm not in _VALID_DRAFT_MODES:
+        mode_norm = "video_fl2va"
+
+    seconds_val: float | None = None
+    if req.seconds is not None:
+        seconds_val = max(0.5, min(600.0, float(req.seconds)))
+
+    with _WORKFLOW_DRAFT_LOCK:
+        _WORKFLOW_DRAFT_SEQ += 1
+        draft: dict[str, Any] = {
+            "id": _WORKFLOW_DRAFT_SEQ,
+            "source": (req.source or "external").strip()[:64],
+            "mode": mode_norm,
+            "prompt": prompt,
+            "recipe_id": (req.recipe_id or "").strip(),
+            "recipe_name": (req.recipe_name or "").strip(),
+            "aspect": (req.aspect or "").strip(),
+            "seconds": seconds_val,
+            "keep_raw": bool(req.keep_raw),
+            "title": (req.title or "").strip()[:120],
+            "media": media_dict if has_media else None,
+            "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        }
+        _WORKFLOW_DRAFTS.append(draft)
+        if len(_WORKFLOW_DRAFTS) > _WORKFLOW_DRAFT_MAX_PENDING:
+            del _WORKFLOW_DRAFTS[:-_WORKFLOW_DRAFT_MAX_PENDING]
+        pending_count = len(_WORKFLOW_DRAFTS)
+        latest_id = _WORKFLOW_DRAFT_SEQ
+
+    return {
+        "ok": True,
+        "draft": draft,
+        "draft_id": draft["id"],
+        "latest_id": latest_id,
+        "pending_count": pending_count,
+    }
+
+
+@router.get("/api/workflow/drafts")
+def api_list_workflow_drafts(since_id: int = Query(0, ge=0)) -> dict[str, Any]:
+    with _WORKFLOW_DRAFT_LOCK:
+        items = [d for d in _WORKFLOW_DRAFTS if int(d.get("id", 0)) > since_id]
+        latest_id = _WORKFLOW_DRAFT_SEQ
+        pending_count = len(_WORKFLOW_DRAFTS)
+    return {
+        "ok": True,
+        "drafts": items,
+        "latest_id": latest_id,
+        "pending_count": pending_count,
+    }
+
+
+@router.post("/api/workflow/drafts/{draft_id}/ack")
+def api_ack_workflow_draft(draft_id: int) -> dict[str, Any]:
+    removed = False
+    with _WORKFLOW_DRAFT_LOCK:
+        for i, d in enumerate(_WORKFLOW_DRAFTS):
+            if int(d.get("id", 0)) == draft_id:
+                del _WORKFLOW_DRAFTS[i]
+                removed = True
+                break
+        pending_count = len(_WORKFLOW_DRAFTS)
+    return {
+        "ok": True,
+        "draft_id": draft_id,
+        "removed": removed,
+        "pending_count": pending_count,
+    }
+
+
 __all__ = [
+    "api_ack_workflow_draft",
+    "api_create_workflow_draft",
     "api_delete_recipe",
     "api_delete_saved_prompt",
     "api_delete_temp_prompt",
@@ -595,6 +719,7 @@ __all__ = [
     "api_hw",
     "api_list_prompts",
     "api_list_recipes",
+    "api_list_workflow_drafts",
     "api_logs_full",
     "api_logs_stream",
     "api_media_download",
@@ -615,6 +740,7 @@ __all__ = [
     "api_upload_file",
     "api_upscale_source",
     "api_video_detect_cuts",
+    "clear_workflow_drafts",
     "favicon_ico",
     "index_page",
     "router",

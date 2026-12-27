@@ -1189,8 +1189,8 @@
             : res.mode === "video_multiref"
               ? "视频多参参考"
               : "视频首帧 (fl2va)";
-        const taskNote = res.task_ids && res.task_ids.length ? ` · 任务 ${res.task_ids[0].slice(0, 8)}` : "";
-        toast(`已发送到 Tela H3（${targetDesc}${taskNote}）`);
+        const draftNote = res.draft_id != null ? ` · 草稿 #${res.draft_id}` : "";
+        toast(`已填入 Tela H3 工作流（${targetDesc}${draftNote}，未自动执行）`);
       } catch (err) {
         toast(`发送失败: ${err.message}`, "err");
       } finally {

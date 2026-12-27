@@ -694,6 +694,42 @@ class TelaIntegrationTests(unittest.TestCase):
         self.assertEqual(self.fake_tela.calls[0]["recipe_id"], "rec_h3_cinema")
         self.assertEqual(self.fake_tela.calls[0]["aspect"], "9:16")
 
+    def test_build_draft_payload_modes(self) -> None:
+        from auto_prompt.tela_client import build_draft_payload
+
+        ep, p = build_draft_payload(
+            mode="video_fl2va",
+            media={
+                "path": "C:/out/uploads/a.png",
+                "url": "/outputs/uploads/a.png",
+                "thumb_url": "/api/thumb?path=a.png",
+                "orig_name": "a.png",
+                "media_type": "image",
+            },
+            prompt_en="slow dolly in",
+            recipe_id="rec_h3",
+            recipe_name="H3 配方",
+            aspect="16:9",
+            seconds=6.5,
+        )
+        self.assertEqual(ep, "/api/workflow/draft")
+        self.assertEqual(p["mode"], "video_fl2va")
+        self.assertEqual(p["prompt"], "slow dolly in")
+        self.assertEqual(p["recipe_id"], "rec_h3")
+        self.assertEqual(p["aspect"], "16:9")
+        self.assertEqual(p["seconds"], 6.5)
+        self.assertEqual(p["media"]["url"], "/outputs/uploads/a.png")
+
+        ep_img, p_img = build_draft_payload(
+            mode="image",
+            media={"path": "C:/out/uploads/b.png", "orig_name": "b.png"},
+            prompt_en="portrait",
+            seconds=5.0,
+        )
+        self.assertEqual(ep_img, "/api/workflow/draft")
+        self.assertEqual(p_img["mode"], "image")
+        self.assertNotIn("seconds", p_img)
+
 
 if __name__ == "__main__":
     unittest.main()

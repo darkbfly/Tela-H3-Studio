@@ -510,6 +510,7 @@ class Phase4FrontendArchitectureTests(unittest.TestCase):
             "js/components/stage-gallery.js",
             "js/workspaces/task-drawer.js",
             "js/workspaces/preflight-queue.js",
+            "js/workspaces/workflow-draft.js",
             "js/workspaces/preset-workshop.js",
             "js/workspaces/preset-workshop-io.js",
             "js/workspaces/beginner-wizard.js",
@@ -517,7 +518,7 @@ class Phase4FrontendArchitectureTests(unittest.TestCase):
         ]
         order = json.loads((js_root / "module_order.json").read_text(encoding="utf-8"))
         self.assertEqual(order, expected_order)
-        self.assertEqual(len(order), 18)
+        self.assertEqual(len(order), 19)
 
         disk_js = sorted(
             fp.relative_to(static_root).as_posix()

@@ -13,6 +13,7 @@
   "js/components/stage-gallery.js",
   "js/workspaces/task-drawer.js",
   "js/workspaces/preflight-queue.js",
+  "js/workspaces/workflow-draft.js",
   "js/workspaces/preset-workshop.js",
   "js/workspaces/preset-workshop-io.js",
   "js/workspaces/beginner-wizard.js",
