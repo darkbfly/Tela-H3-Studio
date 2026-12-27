@@ -645,6 +645,7 @@ class StrataClient:
                 detail = resp.text[:500]
                 raise StrataError(f"Strata 返回错误 HTTP {resp.status_code}: {detail}")
 
+            resp.encoding = "utf-8"
             content_type = (resp.headers.get("content-type") or "").lower()
             if "text/event-stream" not in content_type and "application/json" in content_type:
                 data = resp.json()
@@ -668,12 +669,12 @@ class StrataClient:
 
             parts: list[str] = []
             finish_reason = ""
-            for raw_line in resp.iter_lines(decode_unicode=True):
+            for raw_bytes in resp.iter_lines(decode_unicode=False):
                 if stop_event is not None and stop_event.is_set():
                     raise StrataError("用户已停止生成。")
-                if not raw_line:
+                if not raw_bytes:
                     continue
-                line = raw_line.strip()
+                line = raw_bytes.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
                     continue
                 data_str = line[5:].strip()

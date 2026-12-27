@@ -736,6 +736,44 @@ class TelaIntegrationTests(unittest.TestCase):
         self.assertEqual(p_img["mode"], "image")
         self.assertNotIn("seconds", p_img)
 
+    def test_strata_stream_utf8_without_charset_header(self) -> None:
+        from auto_prompt.strata_client import StrataClient
+
+        client = StrataClient()
+        cfg = AppConfig(strata_base_url="http://127.0.0.1:8080", strata_model="fake-model")
+
+        class FakeStreamResp:
+            status_code = 200
+            headers = {"content-type": "text/event-stream"}
+            encoding = "ISO-8859-1"
+
+            def iter_lines(self, decode_unicode: bool = False):
+                lines = [
+                    'data: {"choices":[{"delta":{"content":"===IDEA_1===\\n"}}]}',
+                    'data: {"choices":[{"delta":{"content":"镜头缓慢推进，"}}]}',
+                    'data: {"choices":[{"delta":{"content":"微风吹动衣摆。"},"finish_reason":"stop"}]}',
+                    "data: [DONE]",
+                ]
+                for ln in lines:
+                    yield ln if decode_unicode else ln.encode("utf-8")
+
+            def close(self) -> None:
+                pass
+
+        seen: list[list[str]] = []
+        client._session.post = lambda *a, **kw: FakeStreamResp()  # type: ignore[method-assign]
+        res = client.optimize_user_prompts(
+            cfg=cfg,
+            optimizer_system_prompt="sys",
+            image_path=self.img_dir / "shot_1.png",
+            user_text="user",
+            count=1,
+            on_progress=lambda _raw, ideas: seen.append(ideas),
+        )
+        self.assertEqual(res.ideas, ["镜头缓慢推进，微风吹动衣摆。"])
+        self.assertTrue(len(seen) >= 2)
+        self.assertEqual(seen[-1], ["镜头缓慢推进，微风吹动衣摆。"])
+
 
 if __name__ == "__main__":
     unittest.main()
