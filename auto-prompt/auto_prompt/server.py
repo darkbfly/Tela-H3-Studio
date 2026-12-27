@@ -66,6 +66,10 @@ class BatchQueueRequest(BaseModel):
     skip_locked: bool = True
 
 
+class BatchResetRequest(BaseModel):
+    filenames: list[str] = []
+
+
 class SingleQueueRequest(BaseModel):
     filename: str
     action: str = "generate"  # "generate" | "optimize_only" | "refine"
@@ -295,6 +299,31 @@ def create_app(
             "counts": summary["counts"],
             "items": proj_store.list_items(status=status, query=q),
         }
+
+    @app.post("/api/items/reset-batch")
+    def reset_items_batch(body: BatchResetRequest) -> dict[str, Any]:
+        if not proj_store.is_loaded():
+            raise HTTPException(status_code=400, detail="请先加载图片文件夹")
+        reset_list: list[dict[str, Any]] = []
+        failed: list[dict[str, str]] = []
+        for fname in body.filenames:
+            try:
+                reset_list.append(proj_store.reset_item_to_outer(fname))
+            except (FileNotFoundError, ValueError, RuntimeError) as exc:
+                failed.append({"filename": fname, "error": str(exc)})
+        return {"ok": True, "reset": reset_list, "failed": failed}
+
+    @app.post("/api/items/{filename:path}/reset")
+    def reset_single_item(filename: str) -> dict[str, Any]:
+        if not proj_store.is_loaded():
+            raise HTTPException(status_code=400, detail="请先加载图片文件夹")
+        try:
+            info = proj_store.reset_item_to_outer(filename)
+            return {"ok": True, **info}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/items/{filename:path}/open-folder")
     def open_item_folder(filename: str) -> dict[str, Any]:

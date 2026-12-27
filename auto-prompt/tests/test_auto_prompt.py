@@ -847,6 +847,35 @@ class TelaIntegrationTests(unittest.TestCase):
         self.assertEqual(ps2.get_item("shot_1.png").status, "pending")  # type: ignore[union-attr]
         qm.stop()
 
+    def test_reset_item_moves_image_back_to_outer_and_clears_prompts(self) -> None:
+        from auto_prompt.project_store import ProjectStore
+
+        ps = ProjectStore()
+        ps.load_folder(self.img_dir)
+        ps.save_generation_result(
+            "shot_1.png",
+            prompt_en="For the target video, at 0.00 seconds <Picture 1>.",
+            prompt_zh="中文翻译",
+            model="m",
+            elapsed_sec=0.2,
+        )
+        inner_dir = self.img_dir / "_h3_prompts" / "shot_1"
+        self.assertTrue((inner_dir / "shot_1.png").is_file())
+        self.assertFalse((self.img_dir / "shot_1.png").is_file())
+
+        info = ps.reset_item_to_outer("shot_1.png")
+        self.assertTrue(info["moved"])
+        self.assertTrue(info["removed_folder"])
+        self.assertTrue((self.img_dir / "shot_1.png").is_file())
+        self.assertFalse(inner_dir.exists())
+
+        item = ps.get_item("shot_1.png")
+        assert item is not None
+        self.assertEqual(item.status, "pending")
+        self.assertEqual(item.prompt_en, "")
+        self.assertEqual(item.prompt_zh, "")
+        self.assertEqual(item.output_folder, "")
+
 
 if __name__ == "__main__":
     unittest.main()

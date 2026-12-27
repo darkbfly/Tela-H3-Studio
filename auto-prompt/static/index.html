@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Auto-Prompt · H3 批量看图写词工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=10" />
+  <link rel="stylesheet" href="/static/style.css?v=11" />
 </head>
 <body>
   <!-- Unified crisp Lucide-style SVG icon sprite -->
@@ -155,6 +155,9 @@
         <button class="btn btn-sm btn-warn-ghost" id="btnRunIssues" title="一键重跑所有失败或有 H3 格式告警的未锁定图片">
           <svg class="ico"><use href="#i-alert"/></svg>重跑失败/告警
         </button>
+        <button class="btn btn-sm btn-danger-ghost" id="btnResetSelected" title="将已勾选图片移回外层文件夹并清空已生成提示词，供重新制作">
+          <svg class="ico"><use href="#i-rotate"/></svg>重置已勾选
+        </button>
         <button class="btn btn-sm hidden" id="btnQueuePause">
           <svg class="ico"><use href="#i-pause"/></svg>暂停
         </button>
@@ -216,6 +219,9 @@
             </button>
             <button class="btn btn-sm" id="btnOpenItemFolder" title="在资源管理器中打开该图的独立输出子文件夹">
               <svg class="ico"><use href="#i-folder-open"/></svg>目录
+            </button>
+            <button class="btn btn-sm btn-danger-ghost" id="btnResetImage" title="将当前图片移回外层文件夹并清空已生成提示词，供重新制作">
+              <svg class="ico"><use href="#i-rotate"/></svg>重置图片
             </button>
             <button class="btn btn-sm" id="btnToggleLock" title="锁定后批量重跑将自动跳过此图（快捷键 L）">
               <svg class="ico"><use href="#i-unlock"/></svg>未锁定
@@ -515,6 +521,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

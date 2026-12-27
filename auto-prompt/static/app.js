@@ -1152,6 +1152,52 @@
       }
     });
 
+    const btnResetSelected = $("btnResetSelected");
+    if (btnResetSelected) {
+      btnResetSelected.addEventListener("click", async () => {
+        const files = Array.from(state.selectedSet);
+        if (!files.length) {
+          toast("请先勾选要重置的图片", "err");
+          return;
+        }
+        if (!confirm(`确定要将选中的 ${files.length} 张图片移回外层文件夹并清空已生成的提示词吗？`)) return;
+        try {
+          const res = await api("/api/items/reset-batch", {
+            method: "POST",
+            body: JSON.stringify({ filenames: files }),
+          });
+          const okCount = (res.reset || []).length;
+          const failCount = (res.failed || []).length;
+          toast(
+            failCount
+              ? `已重置 ${okCount} 张，失败 ${failCount} 张`
+              : `已将 ${okCount} 张图片移回外层文件夹并重置为未生成`,
+            failCount ? "err" : "ok"
+          );
+          await loadProjectFromServer(true);
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    }
+
+    const btnResetImage = $("btnResetImage");
+    if (btnResetImage) {
+      btnResetImage.addEventListener("click", async () => {
+        const fname = state.activeFilename;
+        if (!fname) return;
+        if (!confirm(`确定要将「${fname}」移回外层文件夹并清空已生成的提示词吗？`)) return;
+        try {
+          await api(`/api/items/${encodeURIComponent(fname)}/reset`, { method: "POST" });
+          toast(`已将「${fname}」移回外层文件夹并重置为未生成`);
+          state.detailDirty = { custom: false, opt: false, en: false, zh: false };
+          await loadProjectFromServer(true);
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    }
+
     $("btnRunIssues").addEventListener("click", async () => {
       try {
         const res = await api("/api/queue/start-batch", {

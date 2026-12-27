@@ -689,6 +689,101 @@ class ProjectStore:
                 except OSError:
                     pass
 
+    def reset_item_to_outer(self, filename: str) -> dict[str, Any]:
+        """Move an image back to the outer folder, clean generated prompt files, and reset status to pending."""
+        with self._lock:
+            if not self.input_dir or not self.output_dir:
+                raise ValueError("尚未加载图片文件夹")
+            item = self._items.get(filename)
+            if not item:
+                raise FileNotFoundError(f"未找到图片: {filename}")
+
+            in_resolved = self.input_dir.resolve()
+            out_resolved = self.output_dir.resolve()
+            # If user opened _h3_prompts directly, "outer folder" is its parent directory.
+            outer_dir = self.input_dir.parent if in_resolved == out_resolved else self.input_dir
+            outer_dir.mkdir(parents=True, exist_ok=True)
+
+            src_img = Path(item.image_path)
+            dst_img = outer_dir / item.filename
+            item_dir = Path(item.output_folder) if item.output_folder else self._resolve_item_output_dir_locked(item)
+
+            moved = False
+            if src_img.is_file():
+                same_file = False
+                try:
+                    same_file = src_img.resolve() == dst_img.resolve()
+                except OSError:
+                    same_file = False
+
+                if not same_file:
+                    need_copy = True
+                    if dst_img.is_file():
+                        try:
+                            s_stat = src_img.stat()
+                            d_stat = dst_img.stat()
+                            if s_stat.st_size == d_stat.st_size and int(s_stat.st_mtime) == int(d_stat.st_mtime):
+                                need_copy = False
+                        except OSError:
+                            need_copy = True
+                    if need_copy:
+                        shutil.copy2(src_img, dst_img)
+
+                    # Verify integrity before removing the inner copy
+                    if dst_img.is_file() and dst_img.stat().st_size == src_img.stat().st_size:
+                        try:
+                            src_img.unlink()
+                        except OSError:
+                            pass
+                        moved = True
+                    else:
+                        raise RuntimeError(f"复制图片回外层目录校验失败: {dst_img}")
+            elif not dst_img.is_file():
+                raise FileNotFoundError(f"找不到图片文件: {src_img}")
+
+            removed_folder = False
+            if item_dir.is_dir():
+                try:
+                    same_as_outer = item_dir.resolve() == outer_dir.resolve()
+                except OSError:
+                    same_as_outer = False
+                if not same_as_outer:
+                    for old_txt in item_dir.glob(f"{item.stem}*.txt"):
+                        try:
+                            old_txt.unlink()
+                        except OSError:
+                            pass
+                    try:
+                        # Remove item folder only if empty
+                        if not any(item_dir.iterdir()):
+                            item_dir.rmdir()
+                            removed_folder = True
+                    except OSError:
+                        pass
+
+            item.image_path = str(dst_img)
+            item.output_folder = ""
+            item.status = "pending"
+            item.error = ""
+            item.prompt_en = ""
+            item.prompt_zh = ""
+            item.optimized_prompts = []
+            item.variants = []
+            item.warnings = []
+            item.model = ""
+            item.elapsed_sec = 0.0
+            item.generated_at = ""
+            item.updated_at = _now_iso()
+
+            self._sync_summary_files_locked()
+            return {
+                "filename": item.filename,
+                "image_path": str(dst_img),
+                "outer_dir": str(outer_dir),
+                "moved": moved,
+                "removed_folder": removed_folder,
+            }
+
         item.output_folder = str(item_dir)
 
     def _sync_summary_files_locked(self) -> None:
