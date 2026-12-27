@@ -529,6 +529,7 @@ def create_app(
             targets,
             skip_locked=body.skip_locked,
             skip_done=skip_done,
+            force_reoptimize=(mode == "selected"),
         )
 
     @app.post("/api/queue/single")

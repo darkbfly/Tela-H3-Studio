@@ -776,6 +776,45 @@ class TelaIntegrationTests(unittest.TestCase):
         self.assertTrue(len(seen) >= 2)
         self.assertEqual(seen[-1], ["镜头缓慢推进，微风吹动衣摆。"])
 
+    def test_rerun_selected_force_reoptimizes_user_prompt(self) -> None:
+        from auto_prompt.server import create_app
+
+        fake = MockStrataClient()
+        app = create_app(
+            config_store=self.cfg_store,
+            project_store=self.proj_store,
+            strata_client=fake,  # type: ignore[arg-type]
+            tela_client=self.fake_tela,  # type: ignore[arg-type]
+        )
+        tc = TestClient(app)
+        tc.put(
+            "/api/config",
+            json={
+                "optimize_user_prompt": False,
+                "auto_optimize_custom_prompt": True,
+                "variants_per_prompt": 1,
+            },
+        )
+        tc.post("/api/project/load", json={"input_dir": str(self.img_dir)})
+        tc.put(
+            "/api/items/shot_1.png",
+            json={"optimized_prompts": ["旧的优化用户词"]},
+        )
+        fake.opt_calls.clear()
+        res = tc.post(
+            "/api/queue/start-batch",
+            json={"mode": "selected", "filenames": ["shot_1.png"], "skip_locked": True},
+        )
+        self.assertEqual(res.status_code, 200)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            st = tc.get("/api/queue/status").json()
+            if not st["running"] and st["pending_count"] == 0:
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(fake.opt_calls), 1)
+        self.assertEqual(fake.opt_calls[0]["image"], "shot_1.png")
+
 
 if __name__ == "__main__":
     unittest.main()
