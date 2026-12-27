@@ -698,13 +698,13 @@ textarea {
 
 .card-check {
   position: absolute;
-  top: 7px;
+  bottom: 7px;
   left: 7px;
   width: 18px;
   height: 18px;
   accent-color: var(--primary);
   cursor: pointer;
-  z-index: 2;
+  z-index: 5;
 }
 
 .card-badges {
