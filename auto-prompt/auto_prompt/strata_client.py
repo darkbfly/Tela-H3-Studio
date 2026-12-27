@@ -770,16 +770,34 @@ class StrataClient:
         user_text: str,
         model_override: str = "",
         max_tokens_override: int | None = None,
+        on_progress: Callable[[str, str, str], None] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> GenerationResult:
         """Stage 2: Call Strata vision endpoint and parse EN + ZH MiniMax-H3 prompts."""
-        raw_text, model_name, elapsed, finish_reason = self._call_vision_chat(
-            cfg=cfg,
-            system_prompt=system_prompt,
-            image_path=image_path,
-            user_text=user_text,
-            model_override=model_override,
-            max_tokens_override=max_tokens_override,
-        )
+        if on_progress is not None:
+            def _handle_delta(accumulated: str) -> None:
+                part_en, part_zh = parse_bilingual_output(accumulated)
+                on_progress(accumulated, part_en, part_zh)
+
+            raw_text, model_name, elapsed, finish_reason = self._call_vision_chat_stream(
+                cfg=cfg,
+                system_prompt=system_prompt,
+                image_path=image_path,
+                user_text=user_text,
+                model_override=model_override,
+                max_tokens_override=max_tokens_override,
+                on_delta=_handle_delta,
+                stop_event=stop_event,
+            )
+        else:
+            raw_text, model_name, elapsed, finish_reason = self._call_vision_chat(
+                cfg=cfg,
+                system_prompt=system_prompt,
+                image_path=image_path,
+                user_text=user_text,
+                model_override=model_override,
+                max_tokens_override=max_tokens_override,
+            )
         prompt_en, prompt_zh = parse_bilingual_output(raw_text)
         if not prompt_en:
             raise StrataError("模型返回内容为空（或在剥离思考过程后无有效提示词）。")

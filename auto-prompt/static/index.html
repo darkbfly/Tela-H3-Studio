@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Auto-Prompt · H3 批量看图写词工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=8" />
+  <link rel="stylesheet" href="/static/style.css?v=9" />
 </head>
 <body>
   <!-- Unified crisp Lucide-style SVG icon sprite -->
@@ -329,7 +329,7 @@
             <!-- English H3 Prompt -->
             <div class="panel-block">
               <div class="block-head">
-                <label for="detailPromptEn">英文 H3 提示词（保存至独立子文件夹 &lt;图片名&gt;/）</label>
+                <label for="detailPromptEn" class="label-with-ico">英文 H3 提示词（保存至独立子文件夹 &lt;图片名&gt;/） <span id="enStreamBadge" class="stream-badge hidden">流式输出中...</span></label>
                 <div class="head-btns">
                   <span class="btn btn-xs drag-handle" id="dragPromptEn" draggable="true" title="拖到 Tela 提示词输入框可直接填入文本，拖到桌面/文件夹可导出 .txt">
                     <svg class="ico ico-sm"><use href="#i-grip"/></svg>拖拽英文词
@@ -351,7 +351,7 @@
             <!-- Chinese Translation -->
             <div class="panel-block">
               <div class="block-head">
-                <label for="detailPromptZh">中文对照翻译（方便审阅）</label>
+                <label for="detailPromptZh" class="label-with-ico">中文对照翻译（方便审阅） <span id="zhStreamBadge" class="stream-badge hidden">流式输出中...</span></label>
                 <div class="head-btns">
                   <span class="btn btn-xs drag-handle" id="dragPromptZh" draggable="true" title="拖拽中文对照文本到其他输入框或桌面">
                     <svg class="ico ico-sm"><use href="#i-grip"/></svg>拖拽中文
@@ -515,6 +515,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

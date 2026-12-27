@@ -435,6 +435,83 @@
     );
   }
 
+  function isStreamingH3For(filename) {
+    const s = state.streaming;
+    return Boolean(
+      s &&
+        s.active &&
+        (s.stage === "generate_h3" || s.stage === "refine_h3") &&
+        filename &&
+        s.filename === filename
+    );
+  }
+
+  function renderH3StreamingState(filename) {
+    const enEl = $("detailPromptEn");
+    const zhEl = $("detailPromptZh");
+    const enBadge = $("enStreamBadge");
+    const zhBadge = $("zhStreamBadge");
+    const btnSaveEn = $("btnSaveEn");
+    const btnSaveZh = $("btnSaveZh");
+    const btnSend = $("btnSendToTela");
+    const btnCopy = $("btnCopyEn");
+
+    if (isStreamingH3For(filename)) {
+      const s = state.streaming;
+      const enText = String(s.prompt_en || "");
+      const zhText = String(s.prompt_zh || "");
+      const stageTag = s.stage === "refine_h3" ? "微调" : (s.variant_label || "生成");
+
+      if (enBadge) {
+        enBadge.textContent = enText ? `${stageTag} · 流式输出中...` : `${stageTag} · 思考中...`;
+        enBadge.classList.remove("hidden");
+      }
+      if (zhBadge) {
+        zhBadge.textContent = zhText ? "流式输出中..." : "等待中文段...";
+        zhBadge.classList.remove("hidden");
+      }
+      if (enEl) {
+        enEl.readOnly = true;
+        enEl.classList.add("streaming");
+        if (enText && enEl.value !== enText) {
+          enEl.value = enText;
+          enEl.scrollTop = enEl.scrollHeight;
+        } else if (!enText && !enEl.value) {
+          enEl.placeholder = "AI 正在思考并流式生成英文 H3 提示词...";
+        }
+      }
+      if (zhEl) {
+        zhEl.readOnly = true;
+        zhEl.classList.add("streaming");
+        if (zhText && zhEl.value !== zhText) {
+          zhEl.value = zhText;
+          zhEl.scrollTop = zhEl.scrollHeight;
+        }
+      }
+      if (btnSaveEn) btnSaveEn.disabled = true;
+      if (btnSaveZh) btnSaveZh.disabled = true;
+      if (btnSend) btnSend.disabled = true;
+      if (btnCopy) btnCopy.disabled = true;
+      return true;
+    }
+
+    if (enBadge) enBadge.classList.add("hidden");
+    if (zhBadge) zhBadge.classList.add("hidden");
+    if (enEl) {
+      enEl.readOnly = false;
+      enEl.classList.remove("streaming");
+    }
+    if (zhEl) {
+      zhEl.readOnly = false;
+      zhEl.classList.remove("streaming");
+    }
+    if (btnSaveEn) btnSaveEn.disabled = false;
+    if (btnSaveZh) btnSaveZh.disabled = false;
+    if (btnSend) btnSend.disabled = false;
+    if (btnCopy) btnCopy.disabled = false;
+    return false;
+  }
+
   function renderOptimizedPrompts(item, fromPoll, isSame) {
     const block = $("optPromptsBlock");
     const listEl = $("optPromptsList");
@@ -591,13 +668,15 @@
     const enVal = activeV ? activeV.prompt_en || "" : item.prompt_en || "";
     const zhVal = activeV ? activeV.prompt_zh || "" : item.prompt_zh || "";
 
-    if (!fromPoll || !isSame || !state.detailDirty.en) {
-      $("detailPromptEn").value = enVal;
-      state.detailDirty.en = false;
-    }
-    if (!fromPoll || !isSame || !state.detailDirty.zh) {
-      $("detailPromptZh").value = zhVal;
-      state.detailDirty.zh = false;
+    if (!renderH3StreamingState(item.filename)) {
+      if (!fromPoll || !isSame || !state.detailDirty.en) {
+        $("detailPromptEn").value = enVal;
+        state.detailDirty.en = false;
+      }
+      if (!fromPoll || !isSame || !state.detailDirty.zh) {
+        $("detailPromptZh").value = zhVal;
+        state.detailDirty.zh = false;
+      }
     }
 
     const busy = item.status === "running";
@@ -1514,16 +1593,31 @@
 
   function applyStreamingUpdate(streaming, fromSse = true) {
     const prev = state.streaming;
-    const prevActive = Boolean(prev && prev.active && prev.stage === "optimize_user_prompt");
+    const prevStage = prev ? prev.stage : "";
+    const prevActive = Boolean(
+      prev &&
+        prev.active &&
+        (prevStage === "optimize_user_prompt" || prevStage === "generate_h3" || prevStage === "refine_h3")
+    );
     const prevFile = prev ? prev.filename : "";
-    const nextActive = Boolean(streaming && streaming.active && streaming.stage === "optimize_user_prompt");
+    const nextStage = streaming ? streaming.stage : "";
+    const nextActive = Boolean(
+      streaming &&
+        streaming.active &&
+        (nextStage === "optimize_user_prompt" || nextStage === "generate_h3" || nextStage === "refine_h3")
+    );
     state.streaming = streaming || null;
 
     if (nextActive && state.activeFilename === streaming.filename) {
       const item = state.items.find((i) => i.filename === state.activeFilename);
-      if (item) renderOptimizedPrompts(item, true, true);
+      if (nextStage === "optimize_user_prompt" && item) {
+        renderOptimizedPrompts(item, true, true);
+      } else {
+        renderH3StreamingState(state.activeFilename);
+      }
     } else if (prevActive && !nextActive && fromSse) {
-      // Streaming just ended: reload project so saved editable prompts appear immediately
+      // Streaming just ended: restore editable state and reload saved results immediately
+      if (state.activeFilename) renderH3StreamingState(state.activeFilename);
       loadProjectFromServer(true);
       if (prevFile && state.activeFilename === prevFile) {
         refreshQueueStatus();

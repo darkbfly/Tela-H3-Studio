@@ -90,6 +90,8 @@ class MockStrataClient(StrataClient):
         user_text: str,
         model_override: str = "",
         max_tokens_override: int | None = None,
+        on_progress=None,
+        stop_event=None,
     ) -> GenerationResult:
         self.calls.append(
             {

@@ -69,6 +69,9 @@ class QueueManager:
         self._streaming_stage = ""
         self._streaming_raw = ""
         self._streaming_ideas: list[str] = []
+        self._streaming_prompt_en = ""
+        self._streaming_prompt_zh = ""
+        self._streaming_variant_label = ""
         self._streaming_seq = 0
 
     def _set_streaming_optimize(self, filename: str, raw_text: str, ideas: list[str]) -> None:
@@ -78,16 +81,48 @@ class QueueManager:
             self._streaming_stage = "optimize_user_prompt"
             self._streaming_raw = raw_text
             self._streaming_ideas = list(ideas)
+            self._streaming_prompt_en = ""
+            self._streaming_prompt_zh = ""
+            self._streaming_variant_label = ""
+            self._streaming_seq += 1
+
+    def _set_streaming_h3(
+        self,
+        filename: str,
+        stage: str,
+        raw_text: str,
+        prompt_en: str,
+        prompt_zh: str,
+        variant_label: str = "",
+    ) -> None:
+        with self._lock:
+            self._streaming_active = True
+            self._streaming_file = filename
+            self._streaming_stage = stage
+            self._streaming_raw = raw_text
+            self._streaming_ideas = []
+            self._streaming_prompt_en = prompt_en
+            self._streaming_prompt_zh = prompt_zh
+            self._streaming_variant_label = variant_label
             self._streaming_seq += 1
 
     def _clear_streaming(self) -> None:
         with self._lock:
-            if self._streaming_active or self._streaming_raw or self._streaming_ideas:
+            if (
+                self._streaming_active
+                or self._streaming_raw
+                or self._streaming_ideas
+                or self._streaming_prompt_en
+                or self._streaming_prompt_zh
+            ):
                 self._streaming_active = False
                 self._streaming_file = ""
                 self._streaming_stage = ""
                 self._streaming_raw = ""
                 self._streaming_ideas = []
+                self._streaming_prompt_en = ""
+                self._streaming_prompt_zh = ""
+                self._streaming_variant_label = ""
                 self._streaming_seq += 1
 
     def _log(self, message: str) -> None:
@@ -118,6 +153,9 @@ class QueueManager:
                     "stage": self._streaming_stage,
                     "raw": self._streaming_raw,
                     "ideas": list(self._streaming_ideas),
+                    "prompt_en": self._streaming_prompt_en,
+                    "prompt_zh": self._streaming_prompt_zh,
+                    "variant_label": self._streaming_variant_label,
                     "seq": self._streaming_seq,
                 },
             }
@@ -421,59 +459,79 @@ class QueueManager:
         user_text: str,
         active_model: str,
         label: str,
+        filename: str = "",
+        stage: str = "generate_h3",
+        variant_label: str = "",
     ) -> GenerationResult:
-        res = self.strata_client.generate_prompt(
-            cfg=cfg,
-            system_prompt=system_prompt,
-            image_path=image_path,
-            user_text=user_text,
-            model_override=active_model,
+        stream_cb = (
+            (lambda raw, en, zh: self._set_streaming_h3(filename, stage, raw, en, zh, variant_label))
+            if filename
+            else None
         )
-        warnings = list(res.warnings) if res.warnings else validate_h3_prompt(res.prompt_en, res.finish_reason)
-        res.warnings = warnings
-
-        if not warnings or not getattr(cfg, "auto_retry_on_format_warning", True) or self._stop_event.is_set():
-            return res
-
-        self._log(f"格式体检发现告警 [{label}]: {'；'.join(warnings)} -> 自动重试 1 次...")
-        retry_max_tokens = None
-        if (res.finish_reason or "").lower() == "length" or any("截断" in w for w in warnings):
-            retry_max_tokens = min(32768, max(8192, int(cfg.max_tokens) + 2048))
-
-        retry_user_text = (
-            f"{user_text}\n\n"
-            "CRITICAL FORMAT CORRECTION (previous attempt had format issues: "
-            f"{'; '.join(warnings)}):\n"
-            "1. Start the English prompt with the exact first-frame alignment line containing <Picture 1> and 0.00 seconds.\n"
-            "2. Include all three exact lowercase headers: integrated_multimodal_description:, overall_soundscape:, non_diegetic_music:.\n"
-            "3. Strictly separate the English prompt and Chinese translation using ===H3_PROMPT_EN=== and ===TRANSLATION_ZH===."
-        )
+        if filename:
+            self._set_streaming_h3(filename, stage, "", "", "", variant_label)
         try:
-            retry_res = self.strata_client.generate_prompt(
+            res = self.strata_client.generate_prompt(
                 cfg=cfg,
                 system_prompt=system_prompt,
                 image_path=image_path,
-                user_text=retry_user_text,
+                user_text=user_text,
                 model_override=active_model,
-                max_tokens_override=retry_max_tokens,
+                on_progress=stream_cb,
+                stop_event=self._stop_event,
             )
-            retry_warns = (
-                list(retry_res.warnings)
-                if retry_res.warnings
-                else validate_h3_prompt(retry_res.prompt_en, retry_res.finish_reason)
+            warnings = list(res.warnings) if res.warnings else validate_h3_prompt(res.prompt_en, res.finish_reason)
+            res.warnings = warnings
+
+            if not warnings or not getattr(cfg, "auto_retry_on_format_warning", True) or self._stop_event.is_set():
+                return res
+
+            self._log(f"格式体检发现告警 [{label}]: {'；'.join(warnings)} -> 自动重试 1 次...")
+            retry_max_tokens = None
+            if (res.finish_reason or "").lower() == "length" or any("截断" in w for w in warnings):
+                retry_max_tokens = min(32768, max(8192, int(cfg.max_tokens) + 2048))
+
+            retry_user_text = (
+                f"{user_text}\n\n"
+                "CRITICAL FORMAT CORRECTION (previous attempt had format issues: "
+                f"{'; '.join(warnings)}):\n"
+                "1. Start the English prompt with the exact first-frame alignment line containing <Picture 1> and 0.00 seconds.\n"
+                "2. Include all three exact lowercase headers: integrated_multimodal_description:, overall_soundscape:, non_diegetic_music:.\n"
+                "3. Strictly separate the English prompt and Chinese translation using ===H3_PROMPT_EN=== and ===TRANSLATION_ZH===."
             )
-            retry_res.warnings = retry_warns
-            if len(retry_warns) <= len(warnings):
-                if not retry_warns:
-                    self._log(f"自动重试通过体检 [{label}] ✓")
-                else:
-                    self._log(f"自动重试后仍有告警 [{label}]: {'；'.join(retry_warns)}（已保留结果）")
-                return retry_res
-            self._log(f"自动重试未优于首次结果 [{label}]，保留首次结果。")
-            return res
-        except Exception as exc:
-            self._log(f"自动重试调用失败 [{label}]: {exc}，保留首次结果。")
-            return res
+            try:
+                if filename:
+                    self._set_streaming_h3(filename, stage, "", "", "", f"{variant_label} (重试)".strip())
+                retry_res = self.strata_client.generate_prompt(
+                    cfg=cfg,
+                    system_prompt=system_prompt,
+                    image_path=image_path,
+                    user_text=retry_user_text,
+                    model_override=active_model,
+                    max_tokens_override=retry_max_tokens,
+                    on_progress=stream_cb,
+                    stop_event=self._stop_event,
+                )
+                retry_warns = (
+                    list(retry_res.warnings)
+                    if retry_res.warnings
+                    else validate_h3_prompt(retry_res.prompt_en, retry_res.finish_reason)
+                )
+                retry_res.warnings = retry_warns
+                if len(retry_warns) <= len(warnings):
+                    if not retry_warns:
+                        self._log(f"自动重试通过体检 [{label}] ✓")
+                    else:
+                        self._log(f"自动重试后仍有告警 [{label}]: {'；'.join(retry_warns)}（已保留结果）")
+                    return retry_res
+                self._log(f"自动重试未优于首次结果 [{label}]，保留首次结果。")
+                return res
+            except Exception as exc:
+                self._log(f"自动重试调用失败 [{label}]: {exc}，保留首次结果。")
+                return res
+        finally:
+            if filename:
+                self._clear_streaming()
 
     def _run_refine(
         self,
@@ -518,6 +576,9 @@ class QueueManager:
             user_text=user_text,
             active_model=active_model,
             label=f"{item.filename} 微调",
+            filename=item.filename,
+            stage="refine_h3",
+            variant_label=str(target_variant.get("label") or "微调") if target_variant else "微调",
         )
         if target_variant:
             self.project_store.update_variant(
@@ -625,6 +686,7 @@ class QueueManager:
                 variation_total=v_total,
             )
             self._log(f"阶段 2 生成 H3 [{j_idx}/{total_jobs}]: {item.filename} · {sys_stem}")
+            label = f"{sys_stem} #{v_idx}" if v_total > 1 else sys_stem
             res = self._generate_with_auto_retry(
                 cfg=cfg,
                 system_prompt=sys_prompt,
@@ -632,8 +694,10 @@ class QueueManager:
                 user_text=user_text,
                 active_model=active_model,
                 label=f"{item.filename} · {sys_stem}",
+                filename=item.filename,
+                stage="generate_h3",
+                variant_label=label,
             )
-            label = f"{sys_stem} #{v_idx}" if v_total > 1 else sys_stem
             variants_out.append(
                 {
                     "variant_id": f"v{j_idx}",
