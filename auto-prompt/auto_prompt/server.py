@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
 try:
@@ -462,6 +464,36 @@ def create_app(
     @app.get("/api/queue/status")
     def queue_status() -> dict[str, Any]:
         return queue_mgr.get_status()
+
+    @app.get("/api/queue/stream")
+    async def queue_stream() -> StreamingResponse:
+        async def _event_gen():
+            last_key: tuple[Any, ...] | None = None
+            while True:
+                status = queue_mgr.get_status()
+                streaming = status.get("streaming") or {}
+                key = (
+                    status.get("running"),
+                    status.get("paused"),
+                    status.get("current_file"),
+                    status.get("current_stage"),
+                    streaming.get("active"),
+                    streaming.get("seq"),
+                )
+                if key != last_key:
+                    last_key = key
+                    payload = json.dumps(streaming, ensure_ascii=False)
+                    yield f"event: streaming\ndata: {payload}\n\n"
+                await asyncio.sleep(0.08 if streaming.get("active") else 0.5)
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.post("/api/queue/start-batch")
     def queue_start_batch(body: BatchQueueRequest) -> dict[str, Any]:

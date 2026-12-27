@@ -65,12 +65,18 @@ class MockStrataClient(StrataClient):
         user_text: str,
         count: int = 1,
         model_override: str = "",
+        on_progress=None,
+        stop_event=None,
     ) -> OptimizationResult:
         self.opt_calls.append({"image": image_path.name, "count": count, "user_text": user_text})
         ideas = [f"[AI优化方案{i}] 针对 {image_path.stem} 的第 {i} 种运镜与光影构思。" for i in range(1, count + 1)]
+        raw = "\n".join(f"===IDEA_{i}===\n{txt}" for i, txt in enumerate(ideas, start=1))
+        if on_progress is not None:
+            on_progress(f"===IDEA_1===\n{ideas[0][:8]}", [ideas[0][:8]])
+            on_progress(raw, ideas)
         return OptimizationResult(
             ideas=ideas,
-            raw_response="\n".join(f"===IDEA_{i}===\n{txt}" for i, txt in enumerate(ideas, start=1)),
+            raw_response=raw,
             model="Huihui-UD-IQ3_XXS",
             elapsed_sec=0.05,
         )

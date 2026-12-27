@@ -64,6 +64,32 @@ class QueueManager:
         self._last_error = ""
         self._logs: deque[str] = deque(maxlen=150)
 
+        self._streaming_active = False
+        self._streaming_file = ""
+        self._streaming_stage = ""
+        self._streaming_raw = ""
+        self._streaming_ideas: list[str] = []
+        self._streaming_seq = 0
+
+    def _set_streaming_optimize(self, filename: str, raw_text: str, ideas: list[str]) -> None:
+        with self._lock:
+            self._streaming_active = True
+            self._streaming_file = filename
+            self._streaming_stage = "optimize_user_prompt"
+            self._streaming_raw = raw_text
+            self._streaming_ideas = list(ideas)
+            self._streaming_seq += 1
+
+    def _clear_streaming(self) -> None:
+        with self._lock:
+            if self._streaming_active or self._streaming_raw or self._streaming_ideas:
+                self._streaming_active = False
+                self._streaming_file = ""
+                self._streaming_stage = ""
+                self._streaming_raw = ""
+                self._streaming_ideas = []
+                self._streaming_seq += 1
+
     def _log(self, message: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
         with self._lock:
@@ -86,6 +112,14 @@ class QueueManager:
                 "skipped_in_run": self._skipped_in_run,
                 "last_error": self._last_error,
                 "logs": list(self._logs),
+                "streaming": {
+                    "active": self._streaming_active,
+                    "filename": self._streaming_file,
+                    "stage": self._streaming_stage,
+                    "raw": self._streaming_raw,
+                    "ideas": list(self._streaming_ideas),
+                    "seq": self._streaming_seq,
+                },
             }
 
     def enqueue_batch(
@@ -359,15 +393,21 @@ class QueueManager:
             custom_mode=cfg.custom_prompt_mode,
             count=count,
         )
-        opt_res = self.strata_client.optimize_user_prompts(
-            cfg=cfg,
-            optimizer_system_prompt=optimizer_sys,
-            image_path=image_path,
-            user_text=opt_user,
-            count=count,
-            model_override=active_model,
-        )
-        self.project_store.save_optimized_prompts(item.filename, opt_res.ideas)
+        self._set_streaming_optimize(item.filename, "", [])
+        try:
+            opt_res = self.strata_client.optimize_user_prompts(
+                cfg=cfg,
+                optimizer_system_prompt=optimizer_sys,
+                image_path=image_path,
+                user_text=opt_user,
+                count=count,
+                model_override=active_model,
+                on_progress=lambda raw, ideas: self._set_streaming_optimize(item.filename, raw, ideas),
+                stop_event=self._stop_event,
+            )
+            self.project_store.save_optimized_prompts(item.filename, opt_res.ideas)
+        finally:
+            self._clear_streaming()
         restored = "done" if item.prompt_en else (prev_status if prev_status != "running" else "pending")
         self.project_store.set_status(item.filename, restored, "")
         self._log(f"用户词优化完成: {item.filename}（共 {len(opt_res.ideas)} 条，耗时 {opt_res.elapsed_sec}s）")
@@ -533,16 +573,22 @@ class QueueManager:
                 custom_mode=cfg.custom_prompt_mode,
                 count=count,
             )
-            opt_res = self.strata_client.optimize_user_prompts(
-                cfg=cfg,
-                optimizer_system_prompt=optimizer_sys,
-                image_path=image_path,
-                user_text=opt_user,
-                count=count,
-                model_override=active_model,
-            )
-            opt_ideas = opt_res.ideas
-            self.project_store.save_optimized_prompts(item.filename, opt_ideas)
+            self._set_streaming_optimize(item.filename, "", [])
+            try:
+                opt_res = self.strata_client.optimize_user_prompts(
+                    cfg=cfg,
+                    optimizer_system_prompt=optimizer_sys,
+                    image_path=image_path,
+                    user_text=opt_user,
+                    count=count,
+                    model_override=active_model,
+                    on_progress=lambda raw, ideas: self._set_streaming_optimize(item.filename, raw, ideas),
+                    stop_event=self._stop_event,
+                )
+                opt_ideas = opt_res.ideas
+                self.project_store.save_optimized_prompts(item.filename, opt_ideas)
+            finally:
+                self._clear_streaming()
             self._log(f"阶段 1 完成: {item.filename}（产出 {len(opt_ideas)} 条用户词，耗时 {opt_res.elapsed_sec}s）")
 
         if self._stop_event.is_set():

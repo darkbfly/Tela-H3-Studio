@@ -5,13 +5,14 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 import io
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from PIL import Image, ImageOps
@@ -584,6 +585,133 @@ class StrataClient:
         elapsed = round(time.monotonic() - t0, 2)
         return raw_text, model_name, elapsed, finish_reason
 
+    def _call_vision_chat_stream(
+        self,
+        *,
+        cfg: AppConfig,
+        system_prompt: str,
+        image_path: Path,
+        user_text: str,
+        model_override: str = "",
+        temperature_override: float | None = None,
+        max_tokens_override: int | None = None,
+        on_delta: Callable[[str], None] | None = None,
+        stop_event: threading.Event | None = None,
+    ) -> tuple[str, str, float, str]:
+        t0 = time.monotonic()
+        model_name = (model_override or cfg.strata_model or "").strip()
+        if not model_name:
+            health = self.check_health(cfg, timeout=3.0)
+            if not health["online"]:
+                raise StrataError(f"无法连接 Strata 服务 ({cfg.strata_base_url}): {health['error']}")
+            model_name = health["active_model"] or "default"
+
+        data_url = encode_image_data_url(
+            image_path,
+            max_side=cfg.max_image_side,
+            jpeg_quality=cfg.jpeg_quality,
+        )
+
+        payload: dict[str, Any] = {
+            "model": model_name,
+            "temperature": cfg.temperature if temperature_override is None else temperature_override,
+            "max_tokens": cfg.max_tokens if max_tokens_override is None else max_tokens_override,
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                        {"type": "text", "text": user_text},
+                    ],
+                },
+            ],
+        }
+
+        url = f"{cfg.strata_base_url.rstrip('/')}/v1/chat/completions"
+        try:
+            resp = self._session.post(
+                url,
+                json=payload,
+                timeout=cfg.request_timeout,
+                stream=True,
+            )
+        except requests.RequestException as exc:
+            raise StrataError(f"请求 Strata 接口失败: {exc}") from exc
+
+        try:
+            if resp.status_code != 200:
+                detail = resp.text[:500]
+                raise StrataError(f"Strata 返回错误 HTTP {resp.status_code}: {detail}")
+
+            content_type = (resp.headers.get("content-type") or "").lower()
+            if "text/event-stream" not in content_type and "application/json" in content_type:
+                data = resp.json()
+                choices = data.get("choices") or []
+                if not choices:
+                    raise StrataError(f"Strata 响应缺少 choices 字段: {str(data)[:300]}")
+                finish_reason = str(choices[0].get("finish_reason") or "")
+                msg = choices[0].get("message") or {}
+                content = msg.get("content")
+                if isinstance(content, list):
+                    raw_text = "\n".join(
+                        str(part.get("text", ""))
+                        for part in content
+                        if isinstance(part, dict) and part.get("type") == "text"
+                    )
+                else:
+                    raw_text = str(content or "")
+                if on_delta and raw_text:
+                    on_delta(raw_text)
+                return raw_text, model_name, round(time.monotonic() - t0, 2), finish_reason
+
+            parts: list[str] = []
+            finish_reason = ""
+            for raw_line in resp.iter_lines(decode_unicode=True):
+                if stop_event is not None and stop_event.is_set():
+                    raise StrataError("用户已停止生成。")
+                if not raw_line:
+                    continue
+                line = raw_line.strip()
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if not data_str:
+                    continue
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except Exception:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                c0 = choices[0]
+                if c0.get("finish_reason"):
+                    finish_reason = str(c0.get("finish_reason") or "")
+                delta = c0.get("delta") or {}
+                content = delta.get("content")
+                piece = ""
+                if isinstance(content, str):
+                    piece = content
+                elif isinstance(content, list):
+                    piece = "".join(
+                        str(part.get("text", ""))
+                        for part in content
+                        if isinstance(part, dict) and part.get("type") == "text"
+                    )
+                if piece:
+                    parts.append(piece)
+                    if on_delta:
+                        on_delta("".join(parts))
+
+            raw_text = "".join(parts)
+            return raw_text, model_name, round(time.monotonic() - t0, 2), finish_reason
+        finally:
+            resp.close()
+
     def optimize_user_prompts(
         self,
         *,
@@ -593,17 +721,35 @@ class StrataClient:
         user_text: str,
         count: int = 1,
         model_override: str = "",
+        on_progress: Callable[[str, list[str]], None] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> OptimizationResult:
         """Stage 1: Ask vision model to craft 1..N vivid, image-grounded user prompts."""
         temp = max(cfg.temperature, 0.45 if count > 1 else 0.35)
-        raw_text, model_name, elapsed, _ = self._call_vision_chat(
-            cfg=cfg,
-            system_prompt=optimizer_system_prompt,
-            image_path=image_path,
-            user_text=user_text,
-            model_override=model_override,
-            temperature_override=min(1.0, temp),
-        )
+        if on_progress is not None:
+            def _handle_delta(accumulated: str) -> None:
+                partial_ideas = parse_optimized_ideas(accumulated, expected_count=count)
+                on_progress(accumulated, partial_ideas)
+
+            raw_text, model_name, elapsed, _ = self._call_vision_chat_stream(
+                cfg=cfg,
+                system_prompt=optimizer_system_prompt,
+                image_path=image_path,
+                user_text=user_text,
+                model_override=model_override,
+                temperature_override=min(1.0, temp),
+                on_delta=_handle_delta,
+                stop_event=stop_event,
+            )
+        else:
+            raw_text, model_name, elapsed, _ = self._call_vision_chat(
+                cfg=cfg,
+                system_prompt=optimizer_system_prompt,
+                image_path=image_path,
+                user_text=user_text,
+                model_override=model_override,
+                temperature_override=min(1.0, temp),
+            )
         ideas = parse_optimized_ideas(raw_text, expected_count=count)
         if not ideas:
             raise StrataError("AI 优化用户提示词返回为空。")

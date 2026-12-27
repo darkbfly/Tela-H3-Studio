@@ -374,9 +374,72 @@
     return found || list[0];
   }
 
+  function isStreamingOptFor(filename) {
+    const s = state.streaming;
+    return Boolean(
+      s &&
+        s.active &&
+        s.stage === "optimize_user_prompt" &&
+        filename &&
+        s.filename === filename
+    );
+  }
+
   function renderOptimizedPrompts(item, fromPoll, isSame) {
     const block = $("optPromptsBlock");
     const listEl = $("optPromptsList");
+    const badge = $("optStreamBadge");
+    const btnSave = $("btnSaveOptPrompts");
+    const btnGen = $("btnGenFromOpt");
+
+    if (isStreamingOptFor(item.filename)) {
+      const ideas = Array.isArray(state.streaming.ideas) ? state.streaming.ideas : [];
+      block.classList.remove("hidden");
+      if (badge) badge.classList.remove("hidden");
+      if (btnSave) btnSave.disabled = true;
+      if (btnGen) btnGen.disabled = true;
+      state.detailDirty.opt = false;
+
+      if (!ideas.length) {
+        if (!listEl.querySelector(".opt-stream-wait")) {
+          listEl.innerHTML = `<div class="opt-stream-wait">⏳ AI 正在观察画面并流式生成优化用户词...</div>`;
+        }
+        return;
+      }
+
+      const existing = listEl.querySelectorAll("textarea.opt-prompt-area");
+      if (existing.length === ideas.length && listEl.dataset.streaming === "1") {
+        ideas.forEach((txt, idx) => {
+          const ta = existing[idx];
+          if (ta && ta.value !== txt) {
+            ta.value = txt;
+            ta.scrollTop = ta.scrollHeight;
+          }
+        });
+      } else {
+        listEl.dataset.streaming = "1";
+        listEl.innerHTML = ideas
+          .map(
+            (txt, idx) => `
+              <div class="opt-item">
+                <span class="opt-item-label">优化方向 #${idx + 1} · 生成中</span>
+                <textarea class="opt-prompt-area streaming" data-opt-idx="${idx}" rows="4" readonly>${escapeHtml(txt)}</textarea>
+              </div>
+            `
+          )
+          .join("");
+        listEl.querySelectorAll("textarea.opt-prompt-area").forEach((ta) => {
+          ta.scrollTop = ta.scrollHeight;
+        });
+      }
+      return;
+    }
+
+    if (badge) badge.classList.add("hidden");
+    if (btnSave) btnSave.disabled = false;
+    if (btnGen) btnGen.disabled = false;
+    listEl.dataset.streaming = "0";
+
     const opts = item.optimized_prompts || [];
 
     if (!opts.length) {
@@ -556,6 +619,9 @@
     try {
       const q = await api("/api/queue/status");
       state.queueStatus = q;
+      if (q.streaming) {
+        applyStreamingUpdate(q.streaming, false);
+      }
       const strip = $("queueStrip");
       const hasActivity = q.running || q.logs.length > 0;
       strip.classList.toggle("hidden", !hasActivity);
@@ -1336,12 +1402,49 @@
     });
   }
 
+  function applyStreamingUpdate(streaming, fromSse = true) {
+    const prev = state.streaming;
+    const prevActive = Boolean(prev && prev.active && prev.stage === "optimize_user_prompt");
+    const prevFile = prev ? prev.filename : "";
+    const nextActive = Boolean(streaming && streaming.active && streaming.stage === "optimize_user_prompt");
+    state.streaming = streaming || null;
+
+    if (nextActive && state.activeFilename === streaming.filename) {
+      const item = state.items.find((i) => i.filename === state.activeFilename);
+      if (item) renderOptimizedPrompts(item, true, true);
+    } else if (prevActive && !nextActive && fromSse) {
+      // Streaming just ended: reload project so saved editable prompts appear immediately
+      loadProjectFromServer(true);
+      if (prevFile && state.activeFilename === prevFile) {
+        refreshQueueStatus();
+      }
+    }
+  }
+
+  function connectQueueStream() {
+    if (typeof EventSource === "undefined") return;
+    try {
+      const es = new EventSource("/api/queue/stream");
+      es.addEventListener("streaming", (ev) => {
+        try {
+          const data = JSON.parse(ev.data || "{}");
+          applyStreamingUpdate(data, true);
+        } catch {
+          // ignore malformed event
+        }
+      });
+    } catch {
+      // fall back to 2s polling silently
+    }
+  }
+
   async function init() {
     bindEvents();
     await loadConfigAndPrompts();
     await loadProjectFromServer(false);
     await refreshStrataStatus();
     await refreshQueueStatus();
+    connectQueueStream();
     setInterval(refreshQueueStatus, 2000);
     setInterval(refreshStrataStatus, 6000);
   }
