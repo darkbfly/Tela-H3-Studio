@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Auto-Prompt · H3 批量看图写词工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=9" />
+  <link rel="stylesheet" href="/static/style.css?v=10" />
 </head>
 <body>
   <!-- Unified crisp Lucide-style SVG icon sprite -->
@@ -89,7 +89,7 @@
 
       <div class="global-prompt-row">
         <label class="field-label" for="globalPromptQuick">全局用户词</label>
-        <textarea id="globalPromptQuick" class="input-text flex-1 global-prompt-textarea" rows="2" placeholder="可选：所有图片共用的通用要求（支持多行输入，例如：电影质感、镜头缓慢推进、保留自然环境音；留空则由 AI 自主构思）"></textarea>
+        <textarea id="globalPromptQuick" class="input-text flex-1 global-prompt-textarea" rows="3" placeholder="可选：所有图片共用的通用要求（支持多行输入，例如：电影质感、镜头缓慢推进、保留自然环境音；留空则由 AI 自主构思）"></textarea>
         <select id="customPromptMode" class="input-select" title="当图片设置了专属限定词时，如何与全局文字词合并">
           <option value="append">单图词：追加到全局词</option>
           <option value="override">单图词：覆盖全局词</option>
@@ -261,7 +261,7 @@
                   <span class="badge-subtle" id="detailModeBadge">追加到全局词</span>
                 </div>
               </div>
-              <textarea id="detailCustomPrompt" rows="3" placeholder="例如：镜头缓慢推进，人物微微抬头微笑，风吹动发丝，背景保持静止..."></textarea>
+              <textarea id="detailCustomPrompt" rows="5" placeholder="例如：镜头缓慢推进，人物微微抬头微笑，风吹动发丝，背景保持静止..."></textarea>
               <div class="block-actions">
                 <button class="btn btn-sm" id="btnSaveCustom">
                   <svg class="ico"><use href="#i-save"/></svg>保存限定词
@@ -345,7 +345,7 @@
                   </button>
                 </div>
               </div>
-              <textarea id="detailPromptEn" class="mono-area" rows="8" placeholder="生成后显示标准 MiniMax-H3 I2VA 英文提示词..."></textarea>
+              <textarea id="detailPromptEn" class="mono-area" rows="14" placeholder="生成后显示标准 MiniMax-H3 I2VA 英文提示词..."></textarea>
             </div>
 
             <!-- Chinese Translation -->
@@ -361,7 +361,7 @@
                   </button>
                 </div>
               </div>
-              <textarea id="detailPromptZh" rows="6" placeholder="生成后显示中文对照翻译..."></textarea>
+              <textarea id="detailPromptZh" rows="10" placeholder="生成后显示中文对照翻译..."></textarea>
             </div>
           </div>
         </div>
@@ -488,7 +488,7 @@
             <button class="btn btn-sm btn-danger-ghost" id="btnDelSysPrompt"><svg class="ico ico-sm"><use href="#i-trash"/></svg>删除</button>
             <button class="btn btn-sm" id="btnResetAllPrompts"><svg class="ico ico-sm"><use href="#i-rotate"/></svg>恢复默认 3 套</button>
           </div>
-          <textarea id="cfgSystemPrompt" class="mono-area" rows="12"></textarea>
+          <textarea id="cfgSystemPrompt" class="mono-area" rows="18"></textarea>
         </div>
 
         <!-- Tab 2: Optimizer Prompt -->
@@ -497,7 +497,7 @@
             <label for="cfgOptimizerPrompt">阶段 1「看图优化用户提示词」系统指令</label>
             <button class="btn btn-xs" id="btnResetOptPrompt"><svg class="ico ico-sm"><use href="#i-rotate"/></svg>恢复默认优化器指令</button>
           </div>
-          <textarea id="cfgOptimizerPrompt" class="mono-area" rows="12"></textarea>
+          <textarea id="cfgOptimizerPrompt" class="mono-area" rows="18"></textarea>
         </div>
       </div>
       <div class="modal-foot">
@@ -515,6 +515,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

@@ -550,7 +550,7 @@
             (txt, idx) => `
               <div class="opt-item">
                 <span class="opt-item-label">优化方向 #${idx + 1} · 生成中</span>
-                <textarea class="opt-prompt-area streaming" data-opt-idx="${idx}" rows="4" readonly>${escapeHtml(txt)}</textarea>
+                <textarea class="opt-prompt-area streaming" data-opt-idx="${idx}" rows="7" readonly>${escapeHtml(txt)}</textarea>
               </div>
             `
           )
@@ -585,7 +585,7 @@
         (txt, idx) => `
           <div class="opt-item">
             <span class="opt-item-label">优化方向 #${idx + 1}</span>
-            <textarea class="opt-prompt-area" data-opt-idx="${idx}" rows="3">${escapeHtml(txt)}</textarea>
+            <textarea class="opt-prompt-area" data-opt-idx="${idx}" rows="7">${escapeHtml(txt)}</textarea>
           </div>
         `
       )
