@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -291,6 +293,39 @@ def api_tela_serve_stop() -> dict[str, Any]:
     return {"ok": True, "serve": st}
 
 
+@router.post("/api/system/exit")
+def api_system_exit() -> dict[str, Any]:
+    """Stops tela serve / orphaned tela listeners & MCP, then exits the Studio backend."""
+    cleaned_pids: list[int] = []
+    try:
+        TELA_SERVE.stop()
+    except Exception:
+        pass
+    try:
+        cfg = app_attr("load_config", load_config)()
+        port = int(cfg.get("tela_serve_port") or 8765)
+        cleaned_pids = TELA_SERVE._cleanup_stale_serve_listeners(port)
+    except Exception:
+        pass
+    mcp_srv = app_attr("MCP_SERVER", None)
+    if mcp_srv is not None:
+        try:
+            mcp_srv.stop()
+        except Exception:
+            pass
+
+    def _shutdown_later() -> None:
+        time.sleep(0.25)
+        srv = app_attr("_UVICORN_SERVER", None)
+        if srv is not None:
+            srv.should_exit = True
+        time.sleep(2.5)
+        os._exit(0)
+
+    threading.Thread(target=_shutdown_later, name="studio-exit", daemon=True).start()
+    return {"ok": True, "cleaned_pids": cleaned_pids}
+
+
 @router.post("/api/integrity/verify")
 def api_integrity_verify(req: IntegrityVerifyReq | None = None) -> dict[str, Any]:
     app_attr("clear_integrity_cache", clear_integrity_cache)()
@@ -313,6 +348,7 @@ __all__ = [
     "api_fix_cublas",
     "api_fix_ffmpeg",
     "api_integrity_status",
+    "api_system_exit",
     "api_integrity_verify",
     "api_mcp_config",
     "api_mcp_firewall",

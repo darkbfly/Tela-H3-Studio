@@ -1014,6 +1014,34 @@ export async function startTelaServe(btn) {
   }
 }
 
+export async function requestStudioExit() {
+  const ok = window.confirm('是否退出 Tela Studio？\n\n点击“确定”将先清理 tela 进程并释放显存，再退出服务。');
+  if (!ok) return;
+  window._allowStudioExit = true;
+  const btn = document.getElementById('btnStudioExit');
+  if (btn) { btn.disabled = true; btn.textContent = '清理中...'; }
+  try {
+    await callApiJson('/api/system/exit', { method: 'POST' });
+    toast('已清理 tela 进程并安全退出');
+    setTimeout(() => {
+      try { window.close(); } catch {}
+    }, 350);
+  } catch (err) {
+    window._allowStudioExit = false;
+    if (btn) { btn.disabled = false; btn.textContent = '退出'; }
+    toast(`退出失败：${err?.message || err}`);
+  }
+}
+
+if (typeof window !== 'undefined' && !window._studioExitPromptBound) {
+  window._studioExitPromptBound = true;
+  window.addEventListener('beforeunload', (e) => {
+    if (window._allowStudioExit) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
+}
+
 export async function stopTelaServe(btn) {
   if (btn) btn.disabled = true;
   try {
@@ -1895,6 +1923,7 @@ registerActions({
   refreshTelaServeStatus,
   startTelaServe,
   stopTelaServe,
+  requestStudioExit,
   fetchLlmModels,
   testLlmConn,
   onRamBudgetModeChange,

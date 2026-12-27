@@ -218,6 +218,52 @@ def _auto_canvas_patch_worker() -> None:
         pass
 
 
+_CONSOLE_CTRL_HANDLER_REF: Any = None
+
+
+def _cleanup_runtime_services(cfg: dict[str, Any] | None = None) -> None:
+    try:
+        MCP_SERVER.stop()
+    except Exception:
+        pass
+    try:
+        TELA_SERVE.stop()
+    except Exception:
+        pass
+    try:
+        c = cfg if isinstance(cfg, dict) else load_config()
+        serve_port = int(c.get("tela_serve_port") or 8765)
+        TELA_SERVE._cleanup_stale_serve_listeners(serve_port)
+    except Exception:
+        pass
+
+
+def _install_windows_console_close_handler(cfg: dict[str, Any]) -> None:
+    global _CONSOLE_CTRL_HANDLER_REF
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        HandlerRoutine = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
+
+        def _handler(ctrl_type: int) -> int:
+            # 0=CTRL_C, 1=CTRL_BREAK, 2=CTRL_CLOSE, 5=CTRL_LOGOFF, 6=CTRL_SHUTDOWN
+            if ctrl_type in (0, 1, 2, 5, 6):
+                _cleanup_runtime_services(cfg)
+                srv = _UVICORN_SERVER or _core_context._UVICORN_SERVER
+                if srv is not None and ctrl_type in (2, 5, 6):
+                    srv.should_exit = True
+                return 0
+            return 0
+
+        cb = HandlerRoutine(_handler)
+        if ctypes.windll.kernel32.SetConsoleCtrlHandler(cb, True):
+            _CONSOLE_CTRL_HANDLER_REF = cb
+    except Exception:
+        pass
+
+
 def main() -> None:
     global _UVICORN_SERVER
     import uvicorn
@@ -255,17 +301,11 @@ def main() -> None:
     server = uvicorn.Server(config)
     _core_context._UVICORN_SERVER = server
     _UVICORN_SERVER = server
+    _install_windows_console_close_handler(cfg)
     try:
         server.run()
     finally:
-        try:
-            MCP_SERVER.stop()
-        except Exception:
-            pass
-        try:
-            TELA_SERVE.stop()
-        except Exception:
-            pass
+        _cleanup_runtime_services(cfg)
     exit_code = _EXIT_CODE_OVERRIDE or _core_context._EXIT_CODE_OVERRIDE
     if exit_code:
         sys.exit(exit_code)
