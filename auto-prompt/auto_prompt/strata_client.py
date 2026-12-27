@@ -16,6 +16,11 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from PIL import Image, ImageOps
+try:
+    import pillow_heif  # type: ignore[import-not-found]
+    pillow_heif.register_heif_opener()
+except Exception:
+    pass
 import requests
 
 from .config import AppConfig
