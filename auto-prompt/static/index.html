@@ -4,9 +4,42 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Auto-Prompt · H3 批量看图写词工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=7" />
+  <link rel="stylesheet" href="/static/style.css?v=8" />
 </head>
 <body>
+  <!-- Unified crisp Lucide-style SVG icon sprite -->
+  <svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true">
+    <defs>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+      <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+      <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+      <symbol id="i-square" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+      <symbol id="i-unlock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></symbol>
+      <symbol id="i-save" viewBox="0 0 24 24"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+      <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+      <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+      <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+      <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
+      <symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+      <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+      <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></symbol>
+      <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+    </defs>
+  </svg>
+
   <div class="app-shell">
     <!-- Top Header -->
     <header class="topbar">
@@ -14,7 +47,7 @@
         <span class="brand-badge">H3</span>
         <div>
           <h1>Auto-Prompt 看图写词工作台</h1>
-          <span class="brand-sub">Strata 本机视觉模型 → AI 优化用户词 → 多模板 MiniMax-H3（I2VA）双语提示词</span>
+          <span class="brand-sub">Strata 本机视觉模型 · AI 优化用户词 · 多模板 MiniMax-H3 双语提示词</span>
         </div>
       </div>
 
@@ -23,11 +56,19 @@
           <span class="dot" id="strataDot"></span>
           <span id="strataStatusText">检测 Strata 中...</span>
         </div>
-        <button class="btn btn-sm" id="btnStrataStart" title="启动 start_strata_gguf_vision.bat">启动 Strata</button>
-        <button class="btn btn-sm btn-danger-ghost" id="btnStrataStop" title="关闭 Strata 释放显存">关闭释显存</button>
+        <button class="btn btn-sm" id="btnStrataStart" title="启动 start_strata_gguf_vision.bat">
+          <svg class="ico"><use href="#i-play"/></svg>启动 Strata
+        </button>
+        <button class="btn btn-sm btn-danger-ghost" id="btnStrataStop" title="关闭 Strata 释放显存">
+          <svg class="ico"><use href="#i-power"/></svg>释放显存
+        </button>
         <div class="divider-v"></div>
-        <button class="btn btn-sm btn-primary-ghost" id="btnOpenSettings">⚙ 模板库 &amp; 设置</button>
-        <button class="btn btn-sm" id="btnOpenOutput">📂 打开输出目录</button>
+        <button class="btn btn-sm btn-primary-ghost" id="btnOpenSettings">
+          <svg class="ico"><use href="#i-settings"/></svg>模板库 &amp; 设置
+        </button>
+        <button class="btn btn-sm" id="btnOpenOutput">
+          <svg class="ico"><use href="#i-folder-open"/></svg>输出目录
+        </button>
       </div>
     </header>
 
@@ -37,8 +78,12 @@
         <label class="field-label" for="inputDir">图片目录</label>
         <input type="text" id="inputDir" class="input-text flex-1" placeholder="输入或选择包含图片的本地文件夹路径..." list="recentDirsList" />
         <datalist id="recentDirsList"></datalist>
-        <button class="btn" id="btnPickFolder">📁 选择文件夹</button>
-        <button class="btn btn-primary" id="btnLoadFolder">加载 / 刷新</button>
+        <button class="btn" id="btnPickFolder">
+          <svg class="ico"><use href="#i-folder"/></svg>选择文件夹
+        </button>
+        <button class="btn btn-primary" id="btnLoadFolder">
+          <svg class="ico"><use href="#i-rotate"/></svg>加载 / 刷新
+        </button>
         <span class="output-hint" id="outputDirHint"></span>
       </div>
 
@@ -51,7 +96,8 @@
         </select>
         <label class="checkbox-inline checkbox-highlight" title="先让本机 AI 结合图片优化/扩写用户提示词，再用新用户词 + 图片 + 系统提示词生成 H3 提示词">
           <input type="checkbox" id="chkOptimizeUserPrompt" />
-          <span>✨ 先用 AI 优化用户词</span>
+          <svg class="ico ico-accent"><use href="#i-sparkles"/></svg>
+          <span>先用 AI 优化用户词</span>
         </label>
         <label class="inline-num" title="每套系统提示词为每张图生成的创意条数（1~5）">
           <span>每套条数</span>
@@ -82,27 +128,42 @@
         <button class="pill active" data-status="all">全部 <span class="cnt" id="cntAll">0</span></button>
         <button class="pill" data-status="pending">未生成 <span class="cnt" id="cntPending">0</span></button>
         <button class="pill" data-status="done">已生成 <span class="cnt" id="cntDone">0</span></button>
-        <button class="pill pill-warn" data-status="warning">⚠ 告警 <span class="cnt" id="cntWarning">0</span></button>
+        <button class="pill pill-warn" data-status="warning"><svg class="ico ico-sm"><use href="#i-alert"/></svg>告警 <span class="cnt" id="cntWarning">0</span></button>
         <button class="pill" data-status="locked">已锁定 <span class="cnt" id="cntLocked">0</span></button>
         <button class="pill" data-status="error">失败 <span class="cnt" id="cntError">0</span></button>
       </div>
 
       <div class="search-wrap">
-        <input type="text" id="searchInput" class="input-text input-sm" placeholder="筛选文件名或限定词..." />
+        <svg class="ico search-ico"><use href="#i-search"/></svg>
+        <input type="text" id="searchInput" class="input-text input-sm search-input" placeholder="筛选文件名或限定词..." />
       </div>
 
       <div class="batch-actions">
-        <button class="btn btn-sm" id="btnToggleAllImages" title="默认隐藏图片，点击显示/隐藏全部图片">👁 显示图片</button>
+        <button class="btn btn-sm" id="btnToggleAllImages" title="默认隐藏图片，点击显示/隐藏全部图片">
+          <svg class="ico"><use href="#i-eye"/></svg>显示图片
+        </button>
         <div class="divider-v"></div>
         <button class="btn btn-sm" id="btnSelectVisible">全选当前</button>
         <button class="btn btn-sm" id="btnClearSelect">取消勾选 (<span id="selectedCount">0</span>)</button>
         <div class="divider-v"></div>
-        <button class="btn btn-sm btn-primary" id="btnRunPending">▶ 批量生成未完成</button>
-        <button class="btn btn-sm btn-accent" id="btnRunSelected">↻ 重跑已勾选</button>
-        <button class="btn btn-sm btn-warn-ghost" id="btnRunIssues" title="一键重跑所有失败或有 H3 格式告警的未锁定图片">↻ 重跑失败/告警</button>
-        <button class="btn btn-sm hidden" id="btnQueuePause">⏸ 暂停</button>
-        <button class="btn btn-sm btn-primary hidden" id="btnQueueResume">▶ 继续</button>
-        <button class="btn btn-sm btn-danger hidden" id="btnQueueStop">⏹ 停止队列</button>
+        <button class="btn btn-sm btn-primary" id="btnRunPending">
+          <svg class="ico"><use href="#i-play"/></svg>批量生成未完成
+        </button>
+        <button class="btn btn-sm btn-accent" id="btnRunSelected">
+          <svg class="ico"><use href="#i-rotate"/></svg>重跑已勾选
+        </button>
+        <button class="btn btn-sm btn-warn-ghost" id="btnRunIssues" title="一键重跑所有失败或有 H3 格式告警的未锁定图片">
+          <svg class="ico"><use href="#i-alert"/></svg>重跑失败/告警
+        </button>
+        <button class="btn btn-sm hidden" id="btnQueuePause">
+          <svg class="ico"><use href="#i-pause"/></svg>暂停
+        </button>
+        <button class="btn btn-sm btn-primary hidden" id="btnQueueResume">
+          <svg class="ico"><use href="#i-play"/></svg>继续
+        </button>
+        <button class="btn btn-sm btn-danger hidden" id="btnQueueStop">
+          <svg class="ico"><use href="#i-square"/></svg>停止队列
+        </button>
       </div>
     </section>
 
@@ -128,7 +189,7 @@
     <main class="workspace">
       <section class="grid-pane" id="gridPane">
         <div class="empty-state" id="emptyState">
-          <div class="empty-icon">🖼️</div>
+          <div class="empty-icon"><svg class="ico ico-xl"><use href="#i-image"/></svg></div>
           <h3>尚未加载图片文件夹</h3>
           <p>点击上方「选择文件夹」或粘贴本地图片目录，即可浏览缩略图、多选系统提示词、开启 AI 优化用户词并批量生成。</p>
         </div>
@@ -147,11 +208,21 @@
             <span class="detail-meta" id="detailMeta"></span>
           </div>
           <div class="detail-header-btns">
-            <button class="btn btn-sm" id="btnPrevImg" title="上一张（快捷键 ←）">← 上一张</button>
-            <button class="btn btn-sm" id="btnNextImg" title="下一张（快捷键 →）">下一张 →</button>
-            <button class="btn btn-sm" id="btnOpenItemFolder" title="在资源管理器中打开该图的独立输出子文件夹">📂 目录</button>
-            <button class="btn btn-sm" id="btnToggleLock" title="锁定后批量重跑将自动跳过此图（快捷键 L）">🔓 未锁定</button>
-            <button class="btn-icon detail-close-btn" id="btnCloseDetail" title="关闭（快捷键 Esc）">✕</button>
+            <button class="btn btn-sm" id="btnPrevImg" title="上一张（快捷键 ←）">
+              <svg class="ico"><use href="#i-chevron-left"/></svg>上一张
+            </button>
+            <button class="btn btn-sm" id="btnNextImg" title="下一张（快捷键 →）">
+              下一张<svg class="ico"><use href="#i-chevron-right"/></svg>
+            </button>
+            <button class="btn btn-sm" id="btnOpenItemFolder" title="在资源管理器中打开该图的独立输出子文件夹">
+              <svg class="ico"><use href="#i-folder-open"/></svg>目录
+            </button>
+            <button class="btn btn-sm" id="btnToggleLock" title="锁定后批量重跑将自动跳过此图（快捷键 L）">
+              <svg class="ico"><use href="#i-unlock"/></svg>未锁定
+            </button>
+            <button class="btn-icon detail-close-btn" id="btnCloseDetail" title="关闭（快捷键 Esc）">
+              <svg class="ico"><use href="#i-x"/></svg>
+            </button>
           </div>
         </div>
 
@@ -162,11 +233,13 @@
               <img id="detailPreviewImg" class="hidden" draggable="true" alt="preview" />
               <div id="previewHiddenMask" class="img-hidden-mask">
                 <button type="button" class="eye-toggle-btn eye-toggle-lg" id="btnDetailToggleEye" title="显示图片">
-                  <span class="eye-icon">👁</span>
+                  <svg class="ico"><use href="#i-eye"/></svg>
                   <span>点击显示图片</span>
                 </button>
               </div>
-              <button type="button" class="eye-corner-btn hidden" id="btnDetailHideEye" title="隐藏图片">🙈</button>
+              <button type="button" class="eye-corner-btn hidden" id="btnDetailHideEye" title="隐藏图片">
+                <svg class="ico"><use href="#i-eye-off"/></svg>
+              </button>
             </div>
           </div>
 
@@ -180,28 +253,43 @@
               <div class="block-head">
                 <label for="detailCustomPrompt">该图原始专属限定词</label>
                 <div class="head-btns" style="align-items: center;">
-                  <label class="checkbox-inline checkbox-highlight" style="padding: 2px 7px;" title="系统开关：打开后保存该图专属限定词时自动调用 AI 优化，且生成 H3 时自动先优化用户词">
+                  <label class="checkbox-inline checkbox-highlight" style="padding: 2px 8px;" title="系统开关：打开后保存该图专属限定词时自动调用 AI 优化，且生成 H3 时自动先优化用户词">
                     <input type="checkbox" id="chkAutoOptimizeCustom" />
-                    <span>✨ AI 自动优化</span>
+                    <svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>
+                    <span>AI 自动优化</span>
                   </label>
                   <span class="badge-subtle" id="detailModeBadge">追加到全局词</span>
                 </div>
               </div>
               <textarea id="detailCustomPrompt" rows="3" placeholder="例如：镜头缓慢推进，人物微微抬头微笑，风吹动发丝，背景保持静止..."></textarea>
               <div class="block-actions">
-                <button class="btn btn-sm" id="btnSaveCustom">💾 保存限定词</button>
-                <button class="btn btn-sm btn-accent" id="btnOptimizeOnly" title="仅执行阶段 1：让 AI 看图优化/扩写用户提示词，审阅后再生成 H3">✨ 仅优化用户词</button>
-                <button class="btn btn-sm btn-primary" id="btnRegenSingle">⚡ 单张生成 H3</button>
+                <button class="btn btn-sm" id="btnSaveCustom">
+                  <svg class="ico"><use href="#i-save"/></svg>保存限定词
+                </button>
+                <button class="btn btn-sm btn-accent" id="btnOptimizeOnly" title="仅执行阶段 1：让 AI 看图优化/扩写用户提示词，审阅后再生成 H3">
+                  <svg class="ico"><use href="#i-sparkles"/></svg>仅优化用户词
+                </button>
+                <button class="btn btn-sm btn-primary" id="btnRegenSingle">
+                  <svg class="ico"><use href="#i-zap"/></svg>单张生成 H3
+                </button>
               </div>
             </div>
 
             <!-- Stage 1: AI Optimized User Prompts (Editable) -->
             <div class="panel-block opt-block hidden" id="optPromptsBlock">
               <div class="block-head">
-                <label>✨ AI 优化后的用户提示词（阶段 1 · 可直接手改） <span id="optStreamBadge" class="stream-badge hidden">流式输出中...</span></label>
+                <label class="label-with-ico">
+                  <svg class="ico ico-accent"><use href="#i-sparkles"/></svg>
+                  AI 优化后的用户提示词（阶段 1 · 可直接手改）
+                  <span id="optStreamBadge" class="stream-badge hidden">流式输出中...</span>
+                </label>
                 <div class="head-btns">
-                  <button class="btn btn-xs" id="btnSaveOptPrompts">💾 保存优化词</button>
-                  <button class="btn btn-xs btn-primary" id="btnGenFromOpt">🚀 用此优化词生成 H3</button>
+                  <button class="btn btn-xs" id="btnSaveOptPrompts">
+                    <svg class="ico ico-sm"><use href="#i-save"/></svg>保存优化词
+                  </button>
+                  <button class="btn btn-xs btn-primary" id="btnGenFromOpt">
+                    <svg class="ico ico-sm"><use href="#i-zap"/></svg>用此优化词生成 H3
+                  </button>
                 </div>
               </div>
               <div id="optPromptsList" class="opt-prompts-list"></div>
@@ -232,7 +320,9 @@
               </div>
               <div class="refine-row">
                 <input type="text" id="detailRefineInput" class="input-text flex-1" placeholder="输入修改意见，如：镜头再慢一点、去掉背景音乐、加强风声细节..." />
-                <button class="btn btn-sm btn-accent" id="btnRefineSingle">✨ AI 微调</button>
+                <button class="btn btn-sm btn-accent" id="btnRefineSingle">
+                  <svg class="ico"><use href="#i-sparkles"/></svg>AI 微调
+                </button>
               </div>
             </div>
 
@@ -241,10 +331,18 @@
               <div class="block-head">
                 <label for="detailPromptEn">英文 H3 提示词（保存至独立子文件夹 &lt;图片名&gt;/）</label>
                 <div class="head-btns">
-                  <span class="btn btn-xs drag-handle" id="dragPromptEn" draggable="true" title="拖到 Tela 提示词输入框可直接填入文本，拖到桌面/文件夹可导出 .txt">⠿ 拖拽英文词</span>
-                  <button class="btn btn-xs btn-primary" id="btnSendToTela" title="将当前原图与英文 H3 提示词填入 Tela-H3-Studio 工作流草稿（不会自动执行，请在 Tela 中确认后再生成）">📥 填入 H3 工作流</button>
-                  <button class="btn btn-xs" id="btnCopyEn">📋 复制英文</button>
-                  <button class="btn btn-xs btn-primary-ghost" id="btnSaveEn">💾 保存手改</button>
+                  <span class="btn btn-xs drag-handle" id="dragPromptEn" draggable="true" title="拖到 Tela 提示词输入框可直接填入文本，拖到桌面/文件夹可导出 .txt">
+                    <svg class="ico ico-sm"><use href="#i-grip"/></svg>拖拽英文词
+                  </span>
+                  <button class="btn btn-xs btn-primary" id="btnSendToTela" title="将当前原图与英文 H3 提示词填入 Tela-H3-Studio 工作流草稿（不会自动执行，请在 Tela 中确认后再生成）">
+                    <svg class="ico ico-sm"><use href="#i-inbox"/></svg>填入 H3 工作流
+                  </button>
+                  <button class="btn btn-xs" id="btnCopyEn">
+                    <svg class="ico ico-sm"><use href="#i-copy"/></svg>复制英文
+                  </button>
+                  <button class="btn btn-xs btn-primary-ghost" id="btnSaveEn">
+                    <svg class="ico ico-sm"><use href="#i-save"/></svg>保存手改
+                  </button>
                 </div>
               </div>
               <textarea id="detailPromptEn" class="mono-area" rows="8" placeholder="生成后显示标准 MiniMax-H3 I2VA 英文提示词..."></textarea>
@@ -255,8 +353,12 @@
               <div class="block-head">
                 <label for="detailPromptZh">中文对照翻译（方便审阅）</label>
                 <div class="head-btns">
-                  <span class="btn btn-xs drag-handle" id="dragPromptZh" draggable="true" title="拖拽中文对照文本到其他输入框或桌面">⠿ 拖拽中文</span>
-                  <button class="btn btn-xs btn-primary-ghost" id="btnSaveZh">💾 保存手改</button>
+                  <span class="btn btn-xs drag-handle" id="dragPromptZh" draggable="true" title="拖拽中文对照文本到其他输入框或桌面">
+                    <svg class="ico ico-sm"><use href="#i-grip"/></svg>拖拽中文
+                  </span>
+                  <button class="btn btn-xs btn-primary-ghost" id="btnSaveZh">
+                    <svg class="ico ico-sm"><use href="#i-save"/></svg>保存手改
+                  </button>
                 </div>
               </div>
               <textarea id="detailPromptZh" rows="6" placeholder="生成后显示中文对照翻译..."></textarea>
@@ -271,8 +373,8 @@
   <div class="modal-backdrop hidden" id="settingsModal">
     <div class="modal-dialog modal-lg">
       <div class="modal-head">
-        <h2>⚙ 提示词模板库 &amp; Strata 设置</h2>
-        <button class="btn-icon" id="btnCloseSettings">✕</button>
+        <h2 class="label-with-ico"><svg class="ico"><use href="#i-settings"/></svg>提示词模板库 &amp; Strata 设置</h2>
+        <button class="btn-icon" id="btnCloseSettings"><svg class="ico"><use href="#i-x"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="settings-grid">
@@ -324,9 +426,9 @@
           </div>
         </div>
 
-        <div class="panel-block" style="margin-top: 10px;">
+        <div class="panel-block settings-section">
           <div class="block-head">
-            <label>🚀 Tela-H3-Studio 联动发送（指定 H3 工作流 / 配方）</label>
+            <label class="label-with-ico"><svg class="ico ico-primary"><use href="#i-send"/></svg>Tela-H3-Studio 联动发送（指定 H3 工作流 / 配方）</label>
             <div class="head-btns" style="align-items: center;">
               <span class="hint-text" id="cfgTelaStatusHint">未检测</span>
               <button type="button" class="btn btn-xs" id="btnTelaRefreshRecipes">检测并刷新配方</button>
@@ -351,7 +453,7 @@
                 <option value="">默认（不套用配方）</option>
               </select>
             </div>
-            <div class="form-group" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+            <div class="form-group form-group-pair">
               <div>
                 <label for="cfgTelaAspect">画幅比例</label>
                 <select id="cfgTelaAspect" class="input-select">
@@ -375,16 +477,16 @@
         <!-- Prompt Editor Tabs -->
         <div class="modal-tabs">
           <button class="modal-tab active" data-tab="sys">H3 系统提示词模板库</button>
-          <button class="modal-tab" data-tab="opt">✨ AI 优化用户词指令 (user_prompt_optimizer.md)</button>
+          <button class="modal-tab" data-tab="opt"><svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>AI 优化用户词指令 (user_prompt_optimizer.md)</button>
         </div>
 
         <!-- Tab 1: Multi System Prompts -->
         <div id="tabSysPrompts" class="panel-block">
           <div class="prompt-lib-bar">
             <select id="selEditSysPrompt" class="input-select flex-1"></select>
-            <button class="btn btn-sm" id="btnNewSysPrompt">+ 新建模板</button>
-            <button class="btn btn-sm btn-danger-ghost" id="btnDelSysPrompt">🗑 删除</button>
-            <button class="btn btn-sm" id="btnResetAllPrompts">↺ 恢复默认 3 套</button>
+            <button class="btn btn-sm" id="btnNewSysPrompt"><svg class="ico ico-sm"><use href="#i-plus"/></svg>新建模板</button>
+            <button class="btn btn-sm btn-danger-ghost" id="btnDelSysPrompt"><svg class="ico ico-sm"><use href="#i-trash"/></svg>删除</button>
+            <button class="btn btn-sm" id="btnResetAllPrompts"><svg class="ico ico-sm"><use href="#i-rotate"/></svg>恢复默认 3 套</button>
           </div>
           <textarea id="cfgSystemPrompt" class="mono-area" rows="12"></textarea>
         </div>
@@ -393,7 +495,7 @@
         <div id="tabOptPrompt" class="panel-block hidden">
           <div class="block-head">
             <label for="cfgOptimizerPrompt">阶段 1「看图优化用户提示词」系统指令</label>
-            <button class="btn btn-xs" id="btnResetOptPrompt">↺ 恢复默认优化器指令</button>
+            <button class="btn btn-xs" id="btnResetOptPrompt"><svg class="ico ico-sm"><use href="#i-rotate"/></svg>恢复默认优化器指令</button>
           </div>
           <textarea id="cfgOptimizerPrompt" class="mono-area" rows="12"></textarea>
         </div>
@@ -413,6 +515,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

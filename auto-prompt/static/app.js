@@ -286,6 +286,11 @@
     return "未生成";
   }
 
+  function svgIcon(name, cls = "") {
+    const c = cls ? `ico ${cls}` : "ico";
+    return `<svg class="${c}"><use href="#${name}"/></svg>`;
+  }
+
   function isImageRevealed(filename) {
     return Boolean(state.showAllImages || (state.revealedFiles && state.revealedFiles.has(filename)));
   }
@@ -293,7 +298,9 @@
   function syncToggleAllImagesButton() {
     const btn = $("btnToggleAllImages");
     if (!btn) return;
-    btn.textContent = state.showAllImages ? "🙈 隐藏图片" : "👁 显示图片";
+    btn.innerHTML = state.showAllImages
+      ? `${svgIcon("i-eye-off")}隐藏图片`
+      : `${svgIcon("i-eye")}显示图片`;
     btn.classList.toggle("btn-primary-ghost", Boolean(state.showAllImages));
   }
 
@@ -340,27 +347,27 @@
         const checked = state.selectedSet.has(item.filename) ? "checked" : "";
         const activeCls = state.activeFilename === item.filename ? "active" : "";
         const thumbUrl = `/api/thumb/${encodeURIComponent(item.filename)}`;
-        const lockBadge = item.locked ? `<span class="status-tag locked">🔒</span>` : "";
+        const lockBadge = item.locked ? `<span class="status-tag locked">${svgIcon("i-lock", "ico-sm")}</span>` : "";
         const vCount = (item.variants || []).length;
         const varBadge = vCount > 1 ? `<span class="status-tag variants">×${vCount}</span>` : "";
         const warnList = item.warnings || [];
         const warnBadge = warnList.length
-          ? `<span class="status-tag warn" title="${escapeHtml(warnList.join("；"))}">⚠</span>`
+          ? `<span class="status-tag warn" title="${escapeHtml(warnList.join("；"))}">${svgIcon("i-alert", "ico-sm")}</span>`
           : "";
         const customLine = item.custom_prompt
-          ? `<div class="card-custom-tag" title="${escapeHtml(item.custom_prompt)}">✎ ${escapeHtml(item.custom_prompt)}</div>`
+          ? `<div class="card-custom-tag" title="${escapeHtml(item.custom_prompt)}">${escapeHtml(item.custom_prompt)}</div>`
           : "";
         const snippet =
           item.status === "error"
-            ? `❌ ${item.error || "生成失败"}`
-            : item.prompt_zh || item.prompt_en || ((item.optimized_prompts || []).length ? `✨ 已优化 ${item.optimized_prompts.length} 条用户词` : "暂无生成结果");
+            ? `失败：${item.error || "生成失败"}`
+            : item.prompt_zh || item.prompt_en || ((item.optimized_prompts || []).length ? `已优化 ${item.optimized_prompts.length} 条用户词` : "暂无生成结果");
 
         const revealed = isImageRevealed(item.filename);
         const mediaHtml = revealed
           ? `<img src="${thumbUrl}" loading="lazy" draggable="true" data-drag-file="${escapeHtml(item.filename)}" title="点击查看；可直接拖拽原图到其他窗口/应用" alt="${escapeHtml(item.filename)}" />
-             <button type="button" class="card-eye-btn" data-eye="${escapeHtml(item.filename)}" title="隐藏图片">🙈</button>`
+             <button type="button" class="card-eye-btn" data-eye="${escapeHtml(item.filename)}" title="隐藏图片">${svgIcon("i-eye-off")}</button>`
           : `<div class="img-hidden-mask">
-               <button type="button" class="eye-toggle-btn" data-eye="${escapeHtml(item.filename)}" title="点击显示图片">👁</button>
+               <button type="button" class="eye-toggle-btn" data-eye="${escapeHtml(item.filename)}" title="点击显示图片">${svgIcon("i-eye")}</button>
              </div>`;
 
         return `
@@ -523,10 +530,10 @@
 
     const lockBtn = $("btnToggleLock");
     if (item.locked) {
-      lockBtn.textContent = "🔒 已锁定";
+      lockBtn.innerHTML = `${svgIcon("i-lock")}已锁定`;
       lockBtn.classList.add("btn-primary-ghost");
     } else {
-      lockBtn.textContent = "🔓 未锁定";
+      lockBtn.innerHTML = `${svgIcon("i-unlock")}未锁定`;
       lockBtn.classList.remove("btn-primary-ghost");
     }
 
@@ -1295,7 +1302,7 @@
         return;
       }
       const btn = $("btnSendToTela");
-      const origText = btn.textContent;
+      const origHtml = btn.innerHTML;
       btn.disabled = true;
       btn.textContent = "发送中...";
       try {
@@ -1320,7 +1327,7 @@
         toast(`发送失败: ${err.message}`, "err");
       } finally {
         btn.disabled = false;
-        btn.textContent = origText;
+        btn.innerHTML = origHtml;
       }
     });
 
