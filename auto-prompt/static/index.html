@@ -92,6 +92,8 @@
       </div>
 
       <div class="batch-actions">
+        <button class="btn btn-sm" id="btnToggleAllImages" title="默认隐藏图片，点击显示/隐藏全部图片">👁 显示图片</button>
+        <div class="divider-v"></div>
         <button class="btn btn-sm" id="btnSelectVisible">全选当前</button>
         <button class="btn btn-sm" id="btnClearSelect">取消勾选 (<span id="selectedCount">0</span>)</button>
         <div class="divider-v"></div>
@@ -157,7 +159,14 @@
           <!-- Left: Original Image -->
           <div class="detail-modal-left">
             <div class="preview-box detail-preview-box" id="previewBox" title="点击放大查看原图；可直接拖拽原图到其他窗口/应用">
-              <img id="detailPreviewImg" draggable="true" alt="preview" />
+              <img id="detailPreviewImg" class="hidden" draggable="true" alt="preview" />
+              <div id="previewHiddenMask" class="img-hidden-mask">
+                <button type="button" class="eye-toggle-btn eye-toggle-lg" id="btnDetailToggleEye" title="显示图片">
+                  <span class="eye-icon">👁</span>
+                  <span>点击显示图片</span>
+                </button>
+              </div>
+              <button type="button" class="eye-corner-btn hidden" id="btnDetailHideEye" title="隐藏图片">🙈</button>
             </div>
           </div>
 

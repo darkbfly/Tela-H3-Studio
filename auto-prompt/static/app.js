@@ -286,6 +286,41 @@
     return "未生成";
   }
 
+  function isImageRevealed(filename) {
+    return Boolean(state.showAllImages || (state.revealedFiles && state.revealedFiles.has(filename)));
+  }
+
+  function syncToggleAllImagesButton() {
+    const btn = $("btnToggleAllImages");
+    if (!btn) return;
+    btn.textContent = state.showAllImages ? "🙈 隐藏图片" : "👁 显示图片";
+    btn.classList.toggle("btn-primary-ghost", Boolean(state.showAllImages));
+  }
+
+  function renderDetailImageVisibility(filename) {
+    const img = $("detailPreviewImg");
+    const mask = $("previewHiddenMask");
+    const hideBtn = $("btnDetailHideEye");
+    if (!img || !mask) return;
+    const revealed = isImageRevealed(filename);
+    if (revealed) {
+      const imgUrl = `/api/image/${encodeURIComponent(filename)}`;
+      if (img.dataset.file !== filename || !img.getAttribute("src")) {
+        img.dataset.file = filename;
+        img.src = imgUrl;
+      }
+      img.classList.remove("hidden");
+      mask.classList.add("hidden");
+      if (hideBtn) hideBtn.classList.remove("hidden");
+    } else {
+      img.classList.add("hidden");
+      img.removeAttribute("src");
+      img.dataset.file = "";
+      mask.classList.remove("hidden");
+      if (hideBtn) hideBtn.classList.add("hidden");
+    }
+  }
+
   function renderGrid() {
     const grid = $("imageGrid");
     const empty = $("emptyState");
@@ -320,6 +355,14 @@
             ? `❌ ${item.error || "生成失败"}`
             : item.prompt_zh || item.prompt_en || ((item.optimized_prompts || []).length ? `✨ 已优化 ${item.optimized_prompts.length} 条用户词` : "暂无生成结果");
 
+        const revealed = isImageRevealed(item.filename);
+        const mediaHtml = revealed
+          ? `<img src="${thumbUrl}" loading="lazy" draggable="true" data-drag-file="${escapeHtml(item.filename)}" title="点击查看；可直接拖拽原图到其他窗口/应用" alt="${escapeHtml(item.filename)}" />
+             <button type="button" class="card-eye-btn" data-eye="${escapeHtml(item.filename)}" title="隐藏图片">🙈</button>`
+          : `<div class="img-hidden-mask">
+               <button type="button" class="eye-toggle-btn" data-eye="${escapeHtml(item.filename)}" title="点击显示图片">👁</button>
+             </div>`;
+
         return `
           <div class="img-card ${activeCls}" data-file="${escapeHtml(item.filename)}">
             <div class="card-thumb-wrap">
@@ -330,7 +373,7 @@
                 ${varBadge}
                 <span class="status-tag ${item.status}">${statusLabel(item.status)}</span>
               </div>
-              <img src="${thumbUrl}" loading="lazy" draggable="true" data-drag-file="${escapeHtml(item.filename)}" title="点击查看；可直接拖拽原图到其他窗口/应用" alt="${escapeHtml(item.filename)}" />
+              ${mediaHtml}
             </div>
             <div class="card-body">
               <div class="card-name" title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</div>
@@ -487,11 +530,7 @@
       lockBtn.classList.remove("btn-primary-ghost");
     }
 
-    const imgUrl = `/api/image/${encodeURIComponent(item.filename)}`;
-    if ($("detailPreviewImg").dataset.file !== item.filename) {
-      $("detailPreviewImg").dataset.file = item.filename;
-      $("detailPreviewImg").src = imgUrl;
-    }
+    renderDetailImageVisibility(item.filename);
 
     const errBanner = $("detailErrorBanner");
     if (item.error) {
@@ -924,6 +963,26 @@
 
     // Grid click & checkbox
     $("imageGrid").addEventListener("click", (e) => {
+      const eyeBtn = e.target.closest("[data-eye]");
+      if (eyeBtn) {
+        e.stopPropagation();
+        const fname = eyeBtn.dataset.eye;
+        if (!state.revealedFiles) state.revealedFiles = new Set();
+        if (state.showAllImages) {
+          state.showAllImages = false;
+          state.items.forEach((it) => {
+            if (it.filename !== fname) state.revealedFiles.add(it.filename);
+          });
+          syncToggleAllImagesButton();
+        } else if (state.revealedFiles.has(fname)) {
+          state.revealedFiles.delete(fname);
+        } else {
+          state.revealedFiles.add(fname);
+        }
+        renderGrid();
+        if (state.activeFilename === fname) renderDetailImageVisibility(fname);
+        return;
+      }
       const chk = e.target.closest(".card-check");
       if (chk) {
         e.stopPropagation();
@@ -1281,9 +1340,53 @@
       }
     });
 
+    const toggleAllBtn = $("btnToggleAllImages");
+    if (toggleAllBtn) {
+      toggleAllBtn.addEventListener("click", () => {
+        state.showAllImages = !state.showAllImages;
+        if (!state.revealedFiles) state.revealedFiles = new Set();
+        state.revealedFiles.clear();
+        syncToggleAllImagesButton();
+        renderGrid();
+        if (state.activeFilename) renderDetailImageVisibility(state.activeFilename);
+      });
+    }
+
+    const detailToggleEye = $("btnDetailToggleEye");
+    if (detailToggleEye) {
+      detailToggleEye.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!state.activeFilename) return;
+        if (!state.revealedFiles) state.revealedFiles = new Set();
+        state.revealedFiles.add(state.activeFilename);
+        renderDetailImageVisibility(state.activeFilename);
+        renderGrid();
+      });
+    }
+
+    const detailHideEye = $("btnDetailHideEye");
+    if (detailHideEye) {
+      detailHideEye.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!state.activeFilename) return;
+        if (!state.revealedFiles) state.revealedFiles = new Set();
+        if (state.showAllImages) {
+          state.showAllImages = false;
+          state.items.forEach((it) => {
+            if (it.filename !== state.activeFilename) state.revealedFiles.add(it.filename);
+          });
+          syncToggleAllImagesButton();
+        } else {
+          state.revealedFiles.delete(state.activeFilename);
+        }
+        renderDetailImageVisibility(state.activeFilename);
+        renderGrid();
+      });
+    }
+
     // Lightbox
     $("previewBox").addEventListener("click", () => {
-      if (!state.activeFilename) return;
+      if (!state.activeFilename || !isImageRevealed(state.activeFilename)) return;
       $("lightboxImg").src = `/api/image/${encodeURIComponent(state.activeFilename)}`;
       $("lightbox").classList.remove("hidden");
     });
