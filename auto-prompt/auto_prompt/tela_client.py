@@ -267,7 +267,7 @@ class TelaClient:
         base = self._base(cfg.tela_base_url)
         target_mode = normalize_tela_mode(mode or cfg.tela_target_mode)
         target_recipe_id = (cfg.tela_recipe_id if recipe_id is None else recipe_id).strip()
-        target_aspect = (aspect or cfg.tela_aspect or "16:9").strip()
+        target_aspect = (aspect or cfg.tela_aspect or "auto").strip()
         target_seconds = cfg.tela_seconds if seconds is None else float(seconds)
 
         recipe_name = ""

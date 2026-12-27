@@ -11,7 +11,7 @@ import {
 } from '../core/binding-actions.js';
 import { callApiJson } from '../core/api-stream.js';
 import { setTask } from '../components/shared-panels.js';
-import { captureDraftPrompt } from '../components/media-prompt.js';
+import { applySuggestedMediaAspect, captureDraftPrompt } from '../components/media-prompt.js';
 import { setImgSubmode, syncImgField } from './image-upscale.js';
 import { setVidSubmode, syncVidField } from './video-swap.js';
 import { applyRecipe } from './preflight-queue.js';
@@ -59,7 +59,11 @@ export function applyWorkflowDraft(draft) {
       }];
       invokeAction('renderImgRefList');
     }
-    if (aspect) syncImgField('aspect', aspect);
+    if (aspect && aspect.toLowerCase() !== 'auto') {
+      syncImgField('aspect', aspect);
+    } else if (media) {
+      applySuggestedMediaAspect('image', media.meta, media.url);
+    }
     if (prompt) {
       syncImgField('prompt', prompt);
       captureDraftPrompt('image', prompt);
@@ -97,7 +101,11 @@ export function applyWorkflowDraft(draft) {
   if (recipeId) {
     applyRecipe(recipeId, { silent: true });
   }
-  if (aspect) syncVidField('aspect', aspect);
+  if (aspect && aspect.toLowerCase() !== 'auto') {
+    syncVidField('aspect', aspect);
+  } else if (media) {
+    applySuggestedMediaAspect('video', media.meta, media.url);
+  }
   if (!Number.isNaN(seconds) && seconds > 0) syncVidField('seconds', seconds);
   if (prompt) {
     syncVidField('prompt', prompt);

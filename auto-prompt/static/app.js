@@ -864,7 +864,7 @@
 
     $("cfgTelaUrl").value = cfg.tela_base_url || "http://127.0.0.1:17860";
     $("cfgTelaMode").value = cfg.tela_target_mode || "video_fl2va";
-    $("cfgTelaAspect").value = cfg.tela_aspect || "16:9";
+    $("cfgTelaAspect").value = cfg.tela_aspect || "auto";
     $("cfgTelaSeconds").value = cfg.tela_seconds ?? 5;
     renderTelaRecipeOptions(state.telaRecipes || [], cfg.tela_recipe_id || "");
 
@@ -891,7 +891,7 @@
         tela_base_url: $("cfgTelaUrl").value.trim() || "http://127.0.0.1:17860",
         tela_target_mode: $("cfgTelaMode").value || "video_fl2va",
         tela_recipe_id: $("cfgTelaRecipe").value || "",
-        tela_aspect: $("cfgTelaAspect").value || "16:9",
+        tela_aspect: $("cfgTelaAspect").value || "auto",
         tela_seconds: Number($("cfgTelaSeconds").value) || 5,
       };
       await api("/api/config", { method: "PUT", body: JSON.stringify(patch) });
