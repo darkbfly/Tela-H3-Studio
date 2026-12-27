@@ -815,6 +815,38 @@ class TelaIntegrationTests(unittest.TestCase):
         self.assertEqual(len(fake.opt_calls), 1)
         self.assertEqual(fake.opt_calls[0]["image"], "shot_1.png")
 
+    def test_rerun_resets_status_to_pending_and_persists_across_reload(self) -> None:
+        from auto_prompt.project_store import ProjectStore
+        from auto_prompt.queue_manager import QueueManager
+
+        ps = ProjectStore()
+        ps.load_folder(self.img_dir)
+        ps.save_generation_result(
+            "shot_1.png",
+            prompt_en="For the target video, at 0.00 seconds <Picture 1>.",
+            prompt_zh="中文",
+            model="m",
+            elapsed_sec=0.1,
+        )
+        self.assertEqual(ps.get_item("shot_1.png").status, "done")  # type: ignore[union-attr]
+
+        qm = QueueManager(
+            config_store=self.cfg_store,
+            project_store=ps,
+            strata_client=MockStrataClient(),
+        )
+        # Pause queue so enqueued rerun stays queued (not yet finished)
+        qm.pause()
+        res = qm.enqueue_batch(["shot_1.png"], skip_locked=True, reset_to_pending=True)
+        self.assertEqual(res["added"], ["shot_1.png"])
+        self.assertEqual(ps.get_item("shot_1.png").status, "pending")  # type: ignore[union-attr]
+
+        # Reloading from disk must keep explicit status="pending" despite old prompt_en
+        ps2 = ProjectStore()
+        ps2.load_folder(self.img_dir)
+        self.assertEqual(ps2.get_item("shot_1.png").status, "pending")  # type: ignore[union-attr]
+        qm.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

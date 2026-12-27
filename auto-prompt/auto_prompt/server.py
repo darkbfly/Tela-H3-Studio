@@ -530,6 +530,7 @@ def create_app(
             skip_locked=body.skip_locked,
             skip_done=skip_done,
             force_reoptimize=(mode == "selected"),
+            reset_to_pending=(mode in ("selected", "failed_or_warning", "all")),
         )
 
     @app.post("/api/queue/single")

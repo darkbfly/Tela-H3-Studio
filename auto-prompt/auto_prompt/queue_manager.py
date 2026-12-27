@@ -168,6 +168,7 @@ class QueueManager:
         skip_locked: bool = True,
         skip_done: bool = False,
         force_reoptimize: bool = False,
+        reset_to_pending: bool = False,
     ) -> dict[str, Any]:
         added: list[str] = []
         skipped: list[str] = []
@@ -189,6 +190,8 @@ class QueueManager:
                     continue
                 if fname in existing_pending:
                     continue
+                if reset_to_pending:
+                    self.project_store.set_status(fname, "pending", "")
                 self._queue.append(
                     QueueTask(
                         filename=fname,
@@ -372,9 +375,14 @@ class QueueManager:
                         self._starting_strata = False
 
                     if self._stop_event.is_set():
+                        restore_st = (
+                            "pending"
+                            if (task.force_reoptimize or prev_status == "pending")
+                            else ("done" if item.prompt_en else "pending")
+                        )
                         self.project_store.set_status(
                             task.filename,
-                            "done" if item.prompt_en else "pending",
+                            restore_st,
                             "",
                         )
                         break
@@ -668,7 +676,7 @@ class QueueManager:
         if self._stop_event.is_set():
             self.project_store.set_status(
                 item.filename,
-                "done" if item.prompt_en else "pending",
+                "pending" if task.force_reoptimize else ("done" if item.prompt_en else "pending"),
                 "",
             )
             return
@@ -736,6 +744,6 @@ class QueueManager:
         else:
             self.project_store.set_status(
                 item.filename,
-                "done" if item.prompt_en else "pending",
+                "pending" if task.force_reoptimize else ("done" if item.prompt_en else "pending"),
                 "",
             )

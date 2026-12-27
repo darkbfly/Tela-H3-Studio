@@ -241,10 +241,11 @@ class ProjectStore:
                     if w not in agg_warnings:
                         agg_warnings.append(str(w))
 
+            has_saved_status = "status" in prev
             status = str(prev.get("status", "pending"))
             if status == "running":
                 status = "done" if prompt_en else "pending"
-            elif prompt_en and status == "pending":
+            elif prompt_en and status == "pending" and not has_saved_status:
                 status = "done"
 
             generated_at = str(prev.get("generated_at", "")).strip()
