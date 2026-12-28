@@ -33,6 +33,8 @@ _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"<think>.*", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"^\s*```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL)
 _IDEA_MARKER_RE = re.compile(r"===\s*IDEA[_\s-]*(\d+)\s*===", re.IGNORECASE)
+_ACTION_MARKER_RE = re.compile(r"===\s*ACTION[_\s-]*(\d+)\s*===", re.IGNORECASE)
+_DIALOGUE_MARKER_RE = re.compile(r"===\s*DIALOGUE[_\s-]*(\d+)\s*===", re.IGNORECASE)
 _EN_MARKER_RE = re.compile(
     r"===\s*(?:H3_PROMPT_EN|PROMPT_EN|ENGLISH(?:_PROMPT)?|EN)\s*===",
     re.IGNORECASE,
@@ -75,6 +77,15 @@ class GenerationResult:
 @dataclass
 class OptimizationResult:
     ideas: list[str]
+    raw_response: str
+    model: str
+    elapsed_sec: float
+
+
+@dataclass
+class ConstraintSuggestionsResult:
+    actions: list[str]
+    dialogues: list[str]
     raw_response: str
     model: str
     elapsed_sec: float
@@ -203,6 +214,108 @@ def parse_optimized_ideas(raw_text: str, expected_count: int = 1) -> list[str]:
             return parts[:expected_count]
 
     return [cleaned]
+
+
+def parse_constraint_candidates(raw_text: str, target: str = "both") -> tuple[list[str], list[str]]:
+    """Parse 3-5 action and/or dialogue candidates from model output."""
+    cleaned = strip_thinking_and_fences(raw_text)
+    if not cleaned:
+        return [], []
+
+    tgt = (target or "both").strip().lower()
+    all_matches: list[tuple[int, int, str]] = []
+    for m in _ACTION_MARKER_RE.finditer(cleaned):
+        all_matches.append((m.start(), m.end(), "action"))
+    for m in _DIALOGUE_MARKER_RE.finditer(cleaned):
+        all_matches.append((m.start(), m.end(), "dialogue"))
+    all_matches.sort(key=lambda x: x[0])
+
+    actions: list[str] = []
+    dialogues: list[str] = []
+
+    if all_matches:
+        for idx, (_, end, kind) in enumerate(all_matches):
+            next_start = all_matches[idx + 1][0] if idx + 1 < len(all_matches) else len(cleaned)
+            body = _unwrap_fence(cleaned[end:next_start]).strip()
+            if not body:
+                continue
+            if kind == "action":
+                actions.append(body)
+            else:
+                dialogues.append(body)
+        return actions[:5], dialogues[:5]
+
+    # Fallback for single-target responses using ===IDEA_N=== or numbered lines
+    fallback_items = parse_optimized_ideas(cleaned, expected_count=5)
+    if len(fallback_items) == 1 and "\n" in fallback_items[0]:
+        lines = [
+            re.sub(r"^\s*(?:[-*•]|\d+[\.、\)）])\s*", "", ln).strip()
+            for ln in fallback_items[0].splitlines()
+            if ln.strip()
+        ]
+        if len(lines) >= 2:
+            fallback_items = lines[:5]
+
+    if tgt == "action":
+        return fallback_items[:5], []
+    if tgt == "dialogue":
+        return [], fallback_items[:5]
+    return fallback_items[:5], []
+
+
+def compose_constraint_suggestion_prompts(
+    *,
+    target: str = "both",
+    count: int = 4,
+    existing_action: str = "",
+    existing_dialogue: str = "",
+    existing_custom: str = "",
+) -> tuple[str, str]:
+    """Build (system_prompt, user_text) for generating 3-5 action and/or dialogue candidates."""
+    tgt = (target or "both").strip().lower()
+    n = max(3, min(5, int(count or 4)))
+
+    sys_prompt = (
+        "你是一位资深 AI 视频分镜导演与台词编剧。"
+        "请仔细观察附带的首帧参考图（<Picture 1>），结合人物外貌、姿势、服装、手部、道具与场景氛围，"
+        "为用户构思具体、可直接用于视频生成的中文限定提示词候选项。\n"
+        "要求：\n"
+        "1. 忠于画面已有元素，动作必须具体可见（带施力/幅度/身体或衣物反应），避免空泛形容词。\n"
+        "2. 台词必须口语自然、贴合画面情绪与节奏，简短有张力，可附简短语气/情绪提示。\n"
+        "3. 每条候选之间必须有明显差异，不要换词重复。\n"
+        "4. 严格按指定分隔符输出，不要输出 Markdown 代码块，不要输出额外解释。"
+    )
+
+    context_parts: list[str] = []
+    if existing_action.strip():
+        context_parts.append(f"当前已填写的动作参考：{existing_action.strip()}")
+    if existing_dialogue.strip():
+        context_parts.append(f"当前已填写的台词参考：{existing_dialogue.strip()}")
+    if existing_custom.strip():
+        context_parts.append(f"其他限定参考：{existing_custom.strip()}")
+    ctx = "\n".join(context_parts) if context_parts else "（无额外输入，请完全根据图片内容发挥）"
+
+    if tgt == "action":
+        markers = "\n".join(f"===ACTION_{i}===\n（第 {i} 条具体动作方案，1~2 句，30~80 字）" for i in range(1, n + 1))
+        user_text = (
+            f"请根据附带图片，生成 {n} 个明显不同方向的「动作限定」候选方案。\n\n"
+            f"{ctx}\n\n严格按以下格式输出：\n{markers}"
+        )
+    elif tgt == "dialogue":
+        markers = "\n".join(f"===DIALOGUE_{i}===\n（第 {i} 条自然口语台词，附简短语气提示）" for i in range(1, n + 1))
+        user_text = (
+            f"请根据附带图片，生成 {n} 条明显不同情绪/风格的「台词限定」候选方案。\n\n"
+            f"{ctx}\n\n严格按以下格式输出：\n{markers}"
+        )
+    else:
+        a_markers = "\n".join(f"===ACTION_{i}===\n（第 {i} 条具体动作方案，1~2 句，30~80 字）" for i in range(1, n + 1))
+        d_markers = "\n".join(f"===DIALOGUE_{i}===\n（第 {i} 条自然口语台词，附简短语气提示）" for i in range(1, n + 1))
+        user_text = (
+            f"请根据附带图片，同时生成 {n} 个差异化的「动作限定」候选方案和 {n} 条差异化的「台词限定」候选方案。\n\n"
+            f"{ctx}\n\n严格按以下格式输出：\n{a_markers}\n{d_markers}"
+        )
+
+    return sys_prompt, user_text
 
 
 def encode_image_data_url(
@@ -761,6 +874,53 @@ class StrataClient:
             raise StrataError("AI 优化用户提示词返回为空。")
         return OptimizationResult(
             ideas=ideas,
+            raw_response=raw_text,
+            model=model_name,
+            elapsed_sec=elapsed,
+        )
+
+    def suggest_constraints(
+        self,
+        *,
+        cfg: AppConfig,
+        image_path: Path,
+        target: str = "both",
+        count: int = 4,
+        existing_action: str = "",
+        existing_dialogue: str = "",
+        existing_custom: str = "",
+        model_override: str = "",
+        stop_event: threading.Event | None = None,
+    ) -> ConstraintSuggestionsResult:
+        """Generate 3-5 action and/or dialogue candidate constraints grounded in the image."""
+        sys_prompt, user_text = compose_constraint_suggestion_prompts(
+            target=target,
+            count=count,
+            existing_action=existing_action,
+            existing_dialogue=existing_dialogue,
+            existing_custom=existing_custom,
+        )
+        temp = max(cfg.temperature, 0.55)
+        raw_text, model_name, elapsed, _ = self._call_vision_chat(
+            cfg=cfg,
+            system_prompt=sys_prompt,
+            image_path=image_path,
+            user_text=user_text,
+            model_override=model_override,
+            temperature_override=min(1.0, temp),
+        )
+        if stop_event is not None and stop_event.is_set():
+            raise StrataError("用户已停止生成。")
+        actions, dialogues = parse_constraint_candidates(raw_text, target=target)
+        if target == "action" and not actions:
+            raise StrataError("AI 生成动作候选返回为空。")
+        if target == "dialogue" and not dialogues:
+            raise StrataError("AI 生成台词候选返回为空。")
+        if target == "both" and not actions and not dialogues:
+            raise StrataError("AI 生成动作/台词候选返回为空。")
+        return ConstraintSuggestionsResult(
+            actions=actions,
+            dialogues=dialogues,
             raw_response=raw_text,
             model=model_name,
             elapsed_sec=elapsed,

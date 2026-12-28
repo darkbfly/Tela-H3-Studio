@@ -354,8 +354,9 @@
         const warnBadge = warnList.length
           ? `<span class="status-tag warn" title="${escapeHtml(warnList.join("；"))}">${svgIcon("i-alert", "ico-sm")}</span>`
           : "";
-        const customLine = item.custom_prompt
-          ? `<div class="card-custom-tag" title="${escapeHtml(item.custom_prompt)}">${escapeHtml(item.custom_prompt)}</div>`
+        const constraintPreview = item.action_prompt || item.dialogue_prompt || item.custom_prompt || "";
+        const customLine = constraintPreview
+          ? `<div class="card-custom-tag" title="${escapeHtml(constraintPreview)}">${escapeHtml(constraintPreview)}</div>`
           : "";
         const snippet =
           item.status === "error"
@@ -625,9 +626,14 @@
     }
 
     if (!fromPoll || !isSame || !state.detailDirty.custom) {
+      $("detailActionPrompt").value = item.action_prompt || "";
+      $("detailDialoguePrompt").value = item.dialogue_prompt || "";
       $("detailCustomPrompt").value = item.custom_prompt || "";
       state.detailDirty.custom = false;
     }
+
+    renderConstraintCandidates("action", item.action_candidates || [], $("detailActionPrompt").value);
+    renderConstraintCandidates("dialogue", item.dialogue_candidates || [], $("detailDialoguePrompt").value);
 
     renderOptimizedPrompts(item, fromPoll, isSame);
 
@@ -683,7 +689,49 @@
     $("btnRegenSingle").disabled = busy;
     $("btnOptimizeOnly").disabled = busy;
     $("btnGenFromOpt").disabled = busy;
+    if ($("btnSuggestBoth")) $("btnSuggestBoth").disabled = busy;
+    if ($("btnSuggestActions")) $("btnSuggestActions").disabled = busy;
+    if ($("btnSuggestDialogues")) $("btnSuggestDialogues").disabled = busy;
     $("btnRefineSingle").disabled = busy || !enVal;
+  }
+
+  function renderConstraintCandidates(kind, candidates, currentValue) {
+    const listEl = $(kind === "action" ? "actionCandidatesList" : "dialogueCandidatesList");
+    if (!listEl) return;
+    if (!candidates || !candidates.length) {
+      listEl.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
+    }
+    const curNorm = String(currentValue || "").trim();
+    listEl.classList.remove("hidden");
+    listEl.innerHTML = candidates
+      .map((txt, idx) => {
+        const active = curNorm && (curNorm === txt.trim() || curNorm.includes(txt.trim())) ? "selected" : "";
+        return `
+          <div class="cand-card ${active}" data-cand-kind="${kind}" data-cand-idx="${idx}" title="点击直接填入；点右侧「+追加」可组合多条">
+            <div class="cand-text"><span class="cand-idx">#${idx + 1}</span>${escapeHtml(txt)}</div>
+            <button type="button" class="cand-append-btn" data-cand-append="1" data-cand-kind="${kind}" data-cand-idx="${idx}" title="追加到输入框末尾">+追加</button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function collectConstraintFieldsFromUI() {
+    return {
+      action_prompt: $("detailActionPrompt") ? $("detailActionPrompt").value : "",
+      dialogue_prompt: $("detailDialoguePrompt") ? $("detailDialoguePrompt").value : "",
+      custom_prompt: $("detailCustomPrompt") ? $("detailCustomPrompt").value : "",
+    };
+  }
+
+  function hasAnyConstraintText(fields) {
+    return Boolean(
+      (fields.action_prompt || "").trim() ||
+        (fields.dialogue_prompt || "").trim() ||
+        (fields.custom_prompt || "").trim()
+    );
   }
 
   function collectOptimizedPromptsFromUI() {
@@ -698,7 +746,13 @@
         method: "PATCH",
         body: JSON.stringify(fields),
       });
-      if ("custom_prompt" in fields) state.detailDirty.custom = false;
+      if (
+        "custom_prompt" in fields ||
+        "action_prompt" in fields ||
+        "dialogue_prompt" in fields
+      ) {
+        state.detailDirty.custom = false;
+      }
       if ("optimized_prompts" in fields) state.detailDirty.opt = false;
       if ("prompt_en" in fields) state.detailDirty.en = false;
       if ("prompt_zh" in fields) state.detailDirty.zh = false;
@@ -947,9 +1001,10 @@
       scheduleQuickConfigSave();
       const enabled = $("chkAutoOptimizeCustom").checked;
       toast(enabled ? "已开启：保存限定词或生成时自动 AI 优化" : "已关闭：限定词自动 AI 优化");
-      if (enabled && state.activeFilename && $("detailCustomPrompt").value.trim()) {
-        // If user just turned ON the switch while viewing an image with a custom prompt, trigger optimization right away
-        saveDetailFields({ custom_prompt: $("detailCustomPrompt").value }, true).then(() =>
+      const fields = collectConstraintFieldsFromUI();
+      if (enabled && state.activeFilename && hasAnyConstraintText(fields)) {
+        // If user just turned ON the switch while viewing an image with constraints, trigger optimization right away
+        saveDetailFields(fields, true).then(() =>
           api("/api/queue/single", {
             method: "POST",
             body: JSON.stringify({ filename: state.activeFilename, action: "optimize_only" }),
@@ -1269,9 +1324,70 @@
     });
 
     // Detail dirty flags
+    $("detailActionPrompt").addEventListener("input", () => {
+      state.detailDirty.custom = true;
+    });
+    $("detailDialoguePrompt").addEventListener("input", () => {
+      state.detailDirty.custom = true;
+    });
     $("detailCustomPrompt").addEventListener("input", () => {
       state.detailDirty.custom = true;
     });
+
+    // Click AI-generated action / dialogue candidate cards to apply or append
+    ["actionCandidatesList", "dialogueCandidatesList"].forEach((listId) => {
+      const el = $(listId);
+      if (!el) return;
+      el.addEventListener("click", async (e) => {
+        const card = e.target.closest(".cand-card");
+        if (!card || !state.activeFilename) return;
+        const kind = card.dataset.candKind;
+        const idx = Number(card.dataset.candIdx);
+        const item = state.items.find((i) => i.filename === state.activeFilename);
+        if (!item) return;
+        const pool = kind === "action" ? item.action_candidates || [] : item.dialogue_candidates || [];
+        const picked = pool[idx];
+        if (!picked) return;
+
+        const targetInput = $(kind === "action" ? "detailActionPrompt" : "detailDialoguePrompt");
+        const isAppend = Boolean(e.target.closest("[data-cand-append]"));
+        if (isAppend && targetInput.value.trim()) {
+          targetInput.value = `${targetInput.value.trim()}\n${picked}`;
+        } else {
+          targetInput.value = picked;
+        }
+        const fieldKey = kind === "action" ? "action_prompt" : "dialogue_prompt";
+        await saveDetailFields({ [fieldKey]: targetInput.value }, true);
+        toast(isAppend ? `已追加到${kind === "action" ? "动作" : "台词"}限定` : `已选用第 ${idx + 1} 条${kind === "action" ? "动作" : "台词"}限定`);
+      });
+    });
+
+    async function triggerSuggestConstraints(actionName, labelText) {
+      if (!state.activeFilename) return;
+      if (state.detailDirty.custom) {
+        await saveDetailFields(collectConstraintFieldsFromUI(), true);
+      }
+      try {
+        await api("/api/queue/single", {
+          method: "POST",
+          body: JSON.stringify({ filename: state.activeFilename, action: actionName }),
+        });
+        toast(`已加入 ${labelText}: ${state.activeFilename}`);
+        await refreshQueueStatus();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    $("btnSuggestBoth").addEventListener("click", () =>
+      triggerSuggestConstraints("suggest_constraints", "AI 生成动作+台词候选")
+    );
+    $("btnSuggestActions").addEventListener("click", () =>
+      triggerSuggestConstraints("suggest_actions", "AI 生成 3-5 个动作候选")
+    );
+    $("btnSuggestDialogues").addEventListener("click", () =>
+      triggerSuggestConstraints("suggest_dialogues", "AI 生成 3-5 个台词候选")
+    );
     $("optPromptsList").addEventListener("input", () => {
       state.detailDirty.opt = true;
     });
@@ -1294,9 +1410,9 @@
     });
 
     $("btnSaveCustom").addEventListener("click", async () => {
-      const val = $("detailCustomPrompt").value;
-      const saved = await saveDetailFields({ custom_prompt: val });
-      if (saved && $("chkAutoOptimizeCustom").checked && val.trim()) {
+      const fields = collectConstraintFieldsFromUI();
+      const saved = await saveDetailFields(fields);
+      if (saved && $("chkAutoOptimizeCustom").checked && hasAnyConstraintText(fields)) {
         try {
           await api("/api/queue/single", {
             method: "POST",
@@ -1331,7 +1447,7 @@
     $("btnOptimizeOnly").addEventListener("click", async () => {
       if (!state.activeFilename) return;
       if (state.detailDirty.custom) {
-        await saveDetailFields({ custom_prompt: $("detailCustomPrompt").value }, true);
+        await saveDetailFields(collectConstraintFieldsFromUI(), true);
       }
       try {
         await api("/api/queue/single", {
@@ -1370,7 +1486,7 @@
     $("btnRegenSingle").addEventListener("click", async () => {
       if (!state.activeFilename) return;
       if (state.detailDirty.custom) {
-        await saveDetailFields({ custom_prompt: $("detailCustomPrompt").value }, true);
+        await saveDetailFields(collectConstraintFieldsFromUI(), true);
       }
       try {
         await api("/api/queue/single", {
@@ -1395,7 +1511,7 @@
         await saveActiveVariantFields({ prompt_en: $("detailPromptEn").value }, true);
       }
       if (state.detailDirty.custom) {
-        await saveDetailFields({ custom_prompt: $("detailCustomPrompt").value }, true);
+        await saveDetailFields(collectConstraintFieldsFromUI(), true);
       }
       try {
         await api("/api/queue/single", {

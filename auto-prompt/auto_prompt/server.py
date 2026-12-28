@@ -39,6 +39,10 @@ class LoadProjectRequest(BaseModel):
 
 class UpdateItemRequest(BaseModel):
     custom_prompt: str | None = None
+    action_prompt: str | None = None
+    dialogue_prompt: str | None = None
+    action_candidates: list[str] | None = None
+    dialogue_candidates: list[str] | None = None
     optimized_prompts: list[str] | None = None
     locked: bool | None = None
     prompt_en: str | None = None
@@ -369,6 +373,10 @@ def create_app(
         updated = proj_store.update_item(
             filename,
             custom_prompt=body.custom_prompt,
+            action_prompt=body.action_prompt,
+            dialogue_prompt=body.dialogue_prompt,
+            action_candidates=body.action_candidates,
+            dialogue_candidates=body.dialogue_candidates,
             optimized_prompts=body.optimized_prompts,
             locked=body.locked,
             prompt_en=body.prompt_en,

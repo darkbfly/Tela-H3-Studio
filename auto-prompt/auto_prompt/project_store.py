@@ -41,6 +41,10 @@ class ImageItem:
     status: str = "pending"  # pending | running | done | error
     locked: bool = False
     custom_prompt: str = ""
+    action_prompt: str = ""
+    dialogue_prompt: str = ""
+    action_candidates: list[str] = field(default_factory=list)
+    dialogue_candidates: list[str] = field(default_factory=list)
     optimized_prompts: list[str] = field(default_factory=list)
     prompt_en: str = ""
     prompt_zh: str = ""
@@ -55,6 +59,30 @@ class ImageItem:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def build_combined_custom_prompt(item: ImageItem | dict[str, Any]) -> str:
+    """Combine action_prompt, dialogue_prompt, and custom_prompt into one constraint block."""
+    if isinstance(item, dict):
+        action = str(item.get("action_prompt") or "").strip()
+        dialogue = str(item.get("dialogue_prompt") or "").strip()
+        other = str(item.get("custom_prompt") or "").strip()
+    else:
+        action = (item.action_prompt or "").strip()
+        dialogue = (item.dialogue_prompt or "").strip()
+        other = (item.custom_prompt or "").strip()
+
+    if not action and not dialogue:
+        return other
+
+    parts: list[str] = []
+    if action:
+        parts.append(f"【动作限定】\n{action}")
+    if dialogue:
+        parts.append(f"【台词限定】\n{dialogue}")
+    if other:
+        parts.append(f"【其他限定】\n{other}")
+    return "\n\n".join(parts)
 
 
 class ProjectStore:
@@ -161,6 +189,21 @@ class ProjectStore:
                 except Exception:
                     pass
 
+            action_prompt = str(prev.get("action_prompt", ""))
+            dialogue_prompt = str(prev.get("dialogue_prompt", ""))
+            action_cands_raw = prev.get("action_candidates")
+            action_candidates = (
+                [str(x).strip() for x in action_cands_raw if str(x).strip()]
+                if isinstance(action_cands_raw, list)
+                else []
+            )
+            dialogue_cands_raw = prev.get("dialogue_candidates")
+            dialogue_candidates = (
+                [str(x).strip() for x in dialogue_cands_raw if str(x).strip()]
+                if isinstance(dialogue_cands_raw, list)
+                else []
+            )
+
             optimized_prompts_raw = prev.get("optimized_prompts")
             optimized_prompts = (
                 [str(x) for x in optimized_prompts_raw if str(x).strip()]
@@ -260,6 +303,10 @@ class ProjectStore:
                 status=status,
                 locked=bool(prev.get("locked", False)),
                 custom_prompt=custom_prompt,
+                action_prompt=action_prompt,
+                dialogue_prompt=dialogue_prompt,
+                action_candidates=action_candidates,
+                dialogue_candidates=dialogue_candidates,
                 optimized_prompts=optimized_prompts,
                 prompt_en=prompt_en,
                 prompt_zh=prompt_zh,
@@ -325,7 +372,13 @@ class ProjectStore:
                     continue
                 elif st in ("pending", "running", "done", "error") and item.status != st:
                     continue
-                if q and q not in item.filename.lower() and q not in item.custom_prompt.lower():
+                if (
+                    q
+                    and q not in item.filename.lower()
+                    and q not in item.custom_prompt.lower()
+                    and q not in item.action_prompt.lower()
+                    and q not in item.dialogue_prompt.lower()
+                ):
                     continue
                 out.append(item.to_dict())
             return out
@@ -376,6 +429,10 @@ class ProjectStore:
         filename: str,
         *,
         custom_prompt: str | None = None,
+        action_prompt: str | None = None,
+        dialogue_prompt: str | None = None,
+        action_candidates: list[str] | None = None,
+        dialogue_candidates: list[str] | None = None,
         optimized_prompts: list[str] | None = None,
         locked: bool | None = None,
         prompt_en: str | None = None,
@@ -388,6 +445,14 @@ class ProjectStore:
             changed_output = False
             if custom_prompt is not None:
                 item.custom_prompt = custom_prompt
+            if action_prompt is not None:
+                item.action_prompt = action_prompt
+            if dialogue_prompt is not None:
+                item.dialogue_prompt = dialogue_prompt
+            if action_candidates is not None:
+                item.action_candidates = [str(x).strip() for x in action_candidates if str(x).strip()]
+            if dialogue_candidates is not None:
+                item.dialogue_candidates = [str(x).strip() for x in dialogue_candidates if str(x).strip()]
             if optimized_prompts is not None:
                 item.optimized_prompts = [str(x).strip() for x in optimized_prompts if str(x).strip()]
             if locked is not None:
@@ -437,6 +502,25 @@ class ProjectStore:
             if not item:
                 return None
             item.optimized_prompts = [str(x).strip() for x in optimized_prompts if str(x).strip()]
+            item.updated_at = _now_iso()
+            self._sync_summary_files_locked()
+            return ImageItem(**item.to_dict())
+
+    def save_constraint_candidates(
+        self,
+        filename: str,
+        *,
+        action_candidates: list[str] | None = None,
+        dialogue_candidates: list[str] | None = None,
+    ) -> ImageItem | None:
+        with self._lock:
+            item = self._items.get(filename)
+            if not item:
+                return None
+            if action_candidates is not None:
+                item.action_candidates = [str(x).strip() for x in action_candidates if str(x).strip()]
+            if dialogue_candidates is not None:
+                item.dialogue_candidates = [str(x).strip() for x in dialogue_candidates if str(x).strip()]
             item.updated_at = _now_iso()
             self._sync_summary_files_locked()
             return ImageItem(**item.to_dict())
@@ -813,6 +897,8 @@ class ProjectStore:
             "status",
             "locked",
             "variant_count",
+            "action_prompt",
+            "dialogue_prompt",
             "custom_prompt",
             "optimized_prompt_1",
             "prompt_en",

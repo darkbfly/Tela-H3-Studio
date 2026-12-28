@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Auto-Prompt · H3 批量看图写词工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=12" />
+  <link rel="stylesheet" href="/static/style.css?v=13" />
 </head>
 <body>
   <!-- Unified crisp Lucide-style SVG icon sprite -->
@@ -254,11 +254,14 @@
             <div class="error-banner hidden" id="detailErrorBanner"></div>
             <div class="warning-banner hidden" id="detailWarningBanner"></div>
 
-            <!-- Stage 0: Per-image Original Custom Constraint -->
-            <div class="panel-block">
+            <!-- Stage 0: Per-image Multi-Field Custom Constraints (Action + Dialogue + Other) -->
+            <div class="panel-block constraints-panel">
               <div class="block-head">
-                <label for="detailCustomPrompt">该图原始专属限定词</label>
+                <label>该图专属限定提示词</label>
                 <div class="head-btns" style="align-items: center;">
+                  <button class="btn btn-xs btn-accent" id="btnSuggestBoth" title="一次让 AI 看图生成 3-5 个动作候选 + 3-5 个台词候选">
+                    <svg class="ico ico-sm"><use href="#i-sparkles"/></svg>AI 生成动作+台词
+                  </button>
                   <label class="checkbox-inline checkbox-highlight" style="padding: 2px 8px;" title="系统开关：打开后保存该图专属限定词时自动调用 AI 优化，且生成 H3 时自动先优化用户词">
                     <input type="checkbox" id="chkAutoOptimizeCustom" />
                     <svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>
@@ -267,7 +270,39 @@
                   <span class="badge-subtle" id="detailModeBadge">追加到全局词</span>
                 </div>
               </div>
-              <textarea id="detailCustomPrompt" rows="5" placeholder="例如：镜头缓慢推进，人物微微抬头微笑，风吹动发丝，背景保持静止..."></textarea>
+
+              <!-- Action Constraint -->
+              <div class="constraint-subblock">
+                <div class="subblock-head">
+                  <label for="detailActionPrompt">动作限定</label>
+                  <button class="btn btn-xs" id="btnSuggestActions" title="让 AI 看图生成 3-5 个动作候选">
+                    <svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>AI 生成 3-5 个动作
+                  </button>
+                </div>
+                <div class="cand-list hidden" id="actionCandidatesList"></div>
+                <textarea id="detailActionPrompt" rows="3" placeholder="点击上方「AI 生成 3-5 个动作」挑选，或手动填写主体动作、幅度、肢体与衣物反应..."></textarea>
+              </div>
+
+              <!-- Dialogue Constraint -->
+              <div class="constraint-subblock">
+                <div class="subblock-head">
+                  <label for="detailDialoguePrompt">台词限定</label>
+                  <button class="btn btn-xs" id="btnSuggestDialogues" title="让 AI 看图生成 3-5 条台词候选">
+                    <svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>AI 生成 3-5 个台词
+                  </button>
+                </div>
+                <div class="cand-list hidden" id="dialogueCandidatesList"></div>
+                <textarea id="detailDialoguePrompt" rows="2" placeholder="点击上方「AI 生成 3-5 个台词」挑选，或手动填写角色台词与语气..."></textarea>
+              </div>
+
+              <!-- Other / Extra Constraints -->
+              <div class="constraint-subblock">
+                <div class="subblock-head">
+                  <label for="detailCustomPrompt">其他限定（运镜 / 光线 / 氛围 / 静止要求，可选）</label>
+                </div>
+                <textarea id="detailCustomPrompt" rows="2" placeholder="例如：镜头缓慢推进，背景保持静止，无背景音乐..."></textarea>
+              </div>
+
               <div class="block-actions">
                 <button class="btn btn-sm" id="btnSaveCustom">
                   <svg class="ico"><use href="#i-save"/></svg>保存限定词
@@ -521,6 +556,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>

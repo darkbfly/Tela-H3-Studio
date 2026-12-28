@@ -877,5 +877,128 @@ class TelaIntegrationTests(unittest.TestCase):
         self.assertEqual(item.output_folder, "")
 
 
+class ConstraintSuggestionsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.img_dir = self.root / "frames"
+        self.img_dir.mkdir()
+        _create_sample_image(self.img_dir / "shot_1.png")
+        self.prompts_dir = self.root / "prompts"
+        shutil.copytree(PROMPTS_DIR, self.prompts_dir)
+
+        from auto_prompt.strata_client import ConstraintSuggestionsResult
+
+        class MockSuggestStrata(MockStrataClient):
+            def suggest_constraints(
+                self,
+                *,
+                cfg: AppConfig,
+                image_path: Path,
+                target: str = "both",
+                count: int = 4,
+                existing_action: str = "",
+                existing_dialogue: str = "",
+                existing_custom: str = "",
+                model_override: str = "",
+                stop_event=None,
+            ) -> ConstraintSuggestionsResult:
+                actions = [f"动作方案{i}：主体大幅度转身并抬手" for i in range(1, count + 1)] if target in ("action", "both") else []
+                dialogues = [f"台词方案{i}：「……别停，看着我。」（轻声挑逗）" for i in range(1, count + 1)] if target in ("dialogue", "both") else []
+                return ConstraintSuggestionsResult(
+                    actions=actions,
+                    dialogues=dialogues,
+                    raw_response="mock",
+                    model="Huihui-UD-IQ3_XXS",
+                    elapsed_sec=0.04,
+                )
+
+        self.cfg_store = ConfigStore(config_path=self.root / "config.json", prompts_dir=self.prompts_dir)
+        self.proj_store = ProjectStore()
+        self.mock_strata = MockSuggestStrata()
+        self.app = create_app(
+            config_store=self.cfg_store,
+            project_store=self.proj_store,
+            strata_client=self.mock_strata,
+        )
+        self.client = TestClient(self.app)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _wait_idle(self) -> None:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if not self.client.get("/api/queue/status").json()["running"]:
+                return
+            time.sleep(0.05)
+        raise AssertionError("Queue did not become idle")
+
+    def test_parse_constraint_candidates(self) -> None:
+        from auto_prompt.strata_client import parse_constraint_candidates
+
+        raw = (
+            "<think>plan</think>\n"
+            "===ACTION_1===\n动作A\n"
+            "===ACTION_2===\n动作B\n"
+            "===ACTION_3===\n动作C\n"
+            "===DIALOGUE_1===\n台词A\n"
+            "===DIALOGUE_2===\n台词B\n"
+            "===DIALOGUE_3===\n台词C\n"
+        )
+        actions, dialogues = parse_constraint_candidates(raw, target="both")
+        self.assertEqual(actions, ["动作A", "动作B", "动作C"])
+        self.assertEqual(dialogues, ["台词A", "台词B", "台词C"])
+
+    def test_suggest_actions_dialogues_and_combined_generation(self) -> None:
+        self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
+        self.client.put(
+            "/api/config",
+            json={
+                "optimize_user_prompt": False,
+                "auto_optimize_custom_prompt": False,
+                "variants_per_prompt": 1,
+                "selected_system_prompts": ["01_H3标准电影_I2VA.md"],
+            },
+        )
+
+        # Generate both 4 action + 4 dialogue candidates
+        res = self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_1.png", "action": "suggest_constraints"},
+        )
+        self.assertEqual(res.status_code, 200)
+        self._wait_idle()
+
+        item = self.client.get("/api/items/shot_1.png").json()
+        self.assertEqual(item["status"], "pending")
+        self.assertEqual(len(item["action_candidates"]), 4)
+        self.assertEqual(len(item["dialogue_candidates"]), 4)
+
+        # User picks candidate #1 for action and #2 for dialogue
+        self.client.patch(
+            "/api/items/shot_1.png",
+            json={
+                "action_prompt": item["action_candidates"][0],
+                "dialogue_prompt": item["dialogue_candidates"][1],
+                "custom_prompt": "缓慢推近",
+            },
+        )
+
+        # Generate H3 -> combined constraint block must include action, dialogue, and other
+        self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_1.png", "action": "generate"},
+        )
+        self._wait_idle()
+
+        last_call = self.mock_strata.calls[-1]
+        self.assertIn("【动作限定】", last_call["user_text"])
+        self.assertIn("动作方案1", last_call["user_text"])
+        self.assertIn("【台词限定】", last_call["user_text"])
+        self.assertIn("台词方案2", last_call["user_text"])
+        self.assertIn("【其他限定】", last_call["user_text"])
+
+
 if __name__ == "__main__":
     unittest.main()

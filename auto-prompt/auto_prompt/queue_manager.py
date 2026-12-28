@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 from .config import ConfigStore
-from .project_store import ProjectStore
+from .project_store import ProjectStore, build_combined_custom_prompt
 from .strata_client import (
     GenerationResult,
     StrataClient,
@@ -227,10 +227,8 @@ class QueueManager:
         if not item:
             raise FileNotFoundError(f"未找到图片: {filename}")
 
-        if action == "refine":
-            act = "refine"
-        elif action == "optimize_only":
-            act = "optimize_only"
+        if action in ("refine", "optimize_only", "suggest_actions", "suggest_dialogues", "suggest_constraints"):
+            act = action
         else:
             act = "generate"
 
@@ -262,6 +260,9 @@ class QueueManager:
             labels = {
                 "refine": "二次微调",
                 "optimize_only": "AI 优化用户词",
+                "suggest_actions": "AI 生成动作候选",
+                "suggest_dialogues": "AI 生成台词候选",
+                "suggest_constraints": "AI 生成动作+台词候选",
                 "generate": "单张生成 H3",
             }
             self._log(f"已加入{labels[act]}任务: {filename}")
@@ -392,6 +393,12 @@ class QueueManager:
 
                     if task.action == "optimize_only":
                         self._run_optimize_only(cfg, item, image_path, active_model, prev_status)
+                    elif task.action == "suggest_actions":
+                        self._run_suggest_constraints(cfg, item, image_path, "action", active_model, prev_status)
+                    elif task.action == "suggest_dialogues":
+                        self._run_suggest_constraints(cfg, item, image_path, "dialogue", active_model, prev_status)
+                    elif task.action == "suggest_constraints":
+                        self._run_suggest_constraints(cfg, item, image_path, "both", active_model, prev_status)
                     elif task.action == "refine":
                         self._run_refine(cfg, item, image_path, task, active_model)
                     else:
@@ -442,7 +449,7 @@ class QueueManager:
         optimizer_sys = self.config_store.read_optimizer_prompt()
         opt_user = compose_optimizer_instruction(
             global_prompt=cfg.global_user_prompt,
-            custom_prompt=item.custom_prompt,
+            custom_prompt=build_combined_custom_prompt(item),
             custom_mode=cfg.custom_prompt_mode,
             count=count,
         )
@@ -464,6 +471,45 @@ class QueueManager:
         restored = "done" if item.prompt_en else (prev_status if prev_status != "running" else "pending")
         self.project_store.set_status(item.filename, restored, "")
         self._log(f"用户词优化完成: {item.filename}（共 {len(opt_res.ideas)} 条，耗时 {opt_res.elapsed_sec}s）")
+
+    def _run_suggest_constraints(
+        self,
+        cfg: Any,
+        item: Any,
+        image_path: Path,
+        target: str,
+        active_model: str,
+        prev_status: str,
+    ) -> None:
+        stage_names = {
+            "action": "AI 生成 3-5 个动作候选",
+            "dialogue": "AI 生成 3-5 个台词候选",
+            "both": "AI 生成动作 + 台词候选（各 3-5 个）",
+        }
+        self._set_stage(stage_names.get(target, "AI 生成限定候选"))
+        self._log(f"开始{stage_names.get(target, '生成限定候选')}: {item.filename}")
+
+        res = self.strata_client.suggest_constraints(
+            cfg=cfg,
+            image_path=image_path,
+            target=target,
+            count=4,
+            existing_action=item.action_prompt,
+            existing_dialogue=item.dialogue_prompt,
+            existing_custom=item.custom_prompt,
+            model_override=active_model,
+            stop_event=self._stop_event,
+        )
+        self.project_store.save_constraint_candidates(
+            item.filename,
+            action_candidates=res.actions if target in ("action", "both") and res.actions else None,
+            dialogue_candidates=res.dialogues if target in ("dialogue", "both") and res.dialogues else None,
+        )
+        restored = "done" if item.prompt_en else (prev_status if prev_status != "running" else "pending")
+        self.project_store.set_status(item.filename, restored, "")
+        self._log(
+            f"限定候选生成完成: {item.filename}（动作 {len(res.actions)} 条 / 台词 {len(res.dialogues)} 条，耗时 {res.elapsed_sec}s）"
+        )
 
     def _generate_with_auto_retry(
         self,
@@ -581,7 +627,7 @@ class QueueManager:
             current_prompt_en=current_en,
             refine_instruction=task.instruction,
             global_prompt=cfg.global_user_prompt,
-            custom_prompt=item.custom_prompt,
+            custom_prompt=build_combined_custom_prompt(item),
         )
         self._log(f"开始微调: {item.filename} ({task.variant_id or 'v1'})")
         res = self._generate_with_auto_retry(
@@ -651,7 +697,7 @@ class QueueManager:
             optimizer_sys = self.config_store.read_optimizer_prompt()
             opt_user = compose_optimizer_instruction(
                 global_prompt=cfg.global_user_prompt,
-                custom_prompt=item.custom_prompt,
+                custom_prompt=build_combined_custom_prompt(item),
                 custom_mode=cfg.custom_prompt_mode,
                 count=count,
             )
@@ -700,7 +746,7 @@ class QueueManager:
             sys_prompt = self.config_store.read_system_prompt_by_name(sys_name)
             user_text = compose_user_instruction(
                 global_prompt=cfg.global_user_prompt,
-                custom_prompt=item.custom_prompt,
+                custom_prompt=build_combined_custom_prompt(item),
                 custom_mode=cfg.custom_prompt_mode,
                 optimized_prompt=idea_text,
                 variation_index=v_idx,
