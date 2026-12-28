@@ -440,6 +440,15 @@
     );
   }
 
+  function isStreamingSuggestFor(filename, kind) {
+    const s = state.streaming;
+    if (!s || !s.active || s.stage !== "suggest_constraints" || !filename || s.filename !== filename) {
+      return false;
+    }
+    const tgt = String(s.suggest_target || "both").toLowerCase();
+    return tgt === "both" || tgt === kind;
+  }
+
   function isStreamingH3For(filename) {
     const s = state.streaming;
     return Boolean(
@@ -636,8 +645,8 @@
       state.detailDirty.custom = false;
     }
 
-    renderConstraintCandidates("action", item.action_candidates || [], $("detailActionPrompt").value);
-    renderConstraintCandidates("dialogue", item.dialogue_candidates || [], $("detailDialoguePrompt").value);
+    renderConstraintCandidates("action", item.action_candidates || [], $("detailActionPrompt").value, item.filename);
+    renderConstraintCandidates("dialogue", item.dialogue_candidates || [], $("detailDialoguePrompt").value, item.filename);
 
     renderOptimizedPrompts(item, fromPoll, isSame);
 
@@ -699,9 +708,39 @@
     $("btnRefineSingle").disabled = busy || !enVal;
   }
 
-  function renderConstraintCandidates(kind, candidates, currentValue) {
+  function renderConstraintCandidates(kind, candidates, currentValue, filename = state.activeFilename) {
     const listEl = $(kind === "action" ? "actionCandidatesList" : "dialogueCandidatesList");
+    const badgeEl = $(kind === "action" ? "actionStreamBadge" : "dialogueStreamBadge");
     if (!listEl) return;
+
+    const streamingNow = isStreamingSuggestFor(filename, kind);
+    if (streamingNow) {
+      const s = state.streaming || {};
+      const liveItems = kind === "action" ? s.actions || [] : s.dialogues || [];
+      const kindLabel = kind === "action" ? "动作" : "台词";
+      listEl.classList.remove("hidden");
+      if (badgeEl) {
+        badgeEl.textContent = liveItems.length ? `流式输出中 (${liveItems.length})...` : "思考生成中...";
+        badgeEl.classList.remove("hidden");
+      }
+      if (!liveItems.length) {
+        listEl.innerHTML = `<div class="opt-stream-wait">⏳ AI 正在观察画面并流式生成 3-5 个${kindLabel}候选...</div>`;
+        return;
+      }
+      listEl.innerHTML = liveItems
+        .map(
+          (txt, idx) => `
+            <div class="cand-card streaming">
+              <div class="cand-text"><span class="cand-idx">#${idx + 1} · 生成中</span>${escapeHtml(txt)}</div>
+            </div>
+          `
+        )
+        .join("");
+      return;
+    }
+
+    if (badgeEl) badgeEl.classList.add("hidden");
+
     if (!candidates || !candidates.length) {
       listEl.classList.add("hidden");
       listEl.innerHTML = "";
@@ -1797,14 +1836,20 @@
     const prevActive = Boolean(
       prev &&
         prev.active &&
-        (prevStage === "optimize_user_prompt" || prevStage === "generate_h3" || prevStage === "refine_h3")
+        (prevStage === "optimize_user_prompt" ||
+          prevStage === "suggest_constraints" ||
+          prevStage === "generate_h3" ||
+          prevStage === "refine_h3")
     );
     const prevFile = prev ? prev.filename : "";
     const nextStage = streaming ? streaming.stage : "";
     const nextActive = Boolean(
       streaming &&
         streaming.active &&
-        (nextStage === "optimize_user_prompt" || nextStage === "generate_h3" || nextStage === "refine_h3")
+        (nextStage === "optimize_user_prompt" ||
+          nextStage === "suggest_constraints" ||
+          nextStage === "generate_h3" ||
+          nextStage === "refine_h3")
     );
     state.streaming = streaming || null;
 
@@ -1812,6 +1857,9 @@
       const item = state.items.find((i) => i.filename === state.activeFilename);
       if (nextStage === "optimize_user_prompt" && item) {
         renderOptimizedPrompts(item, true, true);
+      } else if (nextStage === "suggest_constraints" && item) {
+        renderConstraintCandidates("action", item.action_candidates || [], $("detailActionPrompt").value, item.filename);
+        renderConstraintCandidates("dialogue", item.dialogue_candidates || [], $("detailDialoguePrompt").value, item.filename);
       } else {
         renderH3StreamingState(state.activeFilename);
       }

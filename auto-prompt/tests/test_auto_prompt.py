@@ -536,6 +536,22 @@ class TestWebAppEndToEnd(unittest.TestCase):
         items = self.client.get("/api/items").json()["items"]
         self.assertEqual([i["filename"] for i in items], ["shot_10.webp", "shot_1.png", "shot_2.jpg"])
 
+        # Refine (regenerate) shot_1.png -> shot_1.png must jump to the very front!
+        with self.proj_store._lock:
+            self.proj_store._items["shot_10.webp"].generated_at = "2026-01-01 11:00:00"
+        self.client.post(
+            "/api/queue/single",
+            json={
+                "filename": "shot_1.png",
+                "action": "refine",
+                "variant_id": "v1",
+                "instruction": "镜头更慢",
+            },
+        )
+        self._wait_queue_idle()
+        items_after_refine = self.client.get("/api/items").json()["items"]
+        self.assertEqual([i["filename"] for i in items_after_refine], ["shot_1.png", "shot_10.webp", "shot_2.jpg"])
+
 
 class TelaIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -903,6 +919,7 @@ class ConstraintSuggestionsTests(unittest.TestCase):
                 action_system_prompt: str = "",
                 dialogue_system_prompt: str = "",
                 model_override: str = "",
+                on_progress=None,
                 stop_event=None,
             ) -> ConstraintSuggestionsResult:
                 self.last_suggest_prompts = {
@@ -911,6 +928,8 @@ class ConstraintSuggestionsTests(unittest.TestCase):
                 }
                 actions = [f"动作方案{i}：主体大幅度转身并抬手" for i in range(1, count + 1)] if target in ("action", "both") else []
                 dialogues = [f"台词方案{i}：「……别停，看着我。」（轻声挑逗）" for i in range(1, count + 1)] if target in ("dialogue", "both") else []
+                if on_progress is not None:
+                    on_progress("mock", actions, dialogues)
                 return ConstraintSuggestionsResult(
                     actions=actions,
                     dialogues=dialogues,

@@ -274,7 +274,10 @@
               <!-- Action Constraint -->
               <div class="constraint-subblock">
                 <div class="subblock-head">
-                  <label for="detailActionPrompt">动作限定</label>
+                  <label for="detailActionPrompt" class="label-with-ico">
+                    动作限定
+                    <span id="actionStreamBadge" class="stream-badge hidden">流式输出中...</span>
+                  </label>
                   <button class="btn btn-xs" id="btnSuggestActions" title="让 AI 看图生成 3-5 个动作候选">
                     <svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>AI 生成 3-5 个动作
                   </button>
@@ -286,7 +289,10 @@
               <!-- Dialogue Constraint -->
               <div class="constraint-subblock">
                 <div class="subblock-head">
-                  <label for="detailDialoguePrompt">台词限定</label>
+                  <label for="detailDialoguePrompt" class="label-with-ico">
+                    台词限定
+                    <span id="dialogueStreamBadge" class="stream-badge hidden">流式输出中...</span>
+                  </label>
                   <button class="btn btn-xs" id="btnSuggestDialogues" title="让 AI 看图生成 3-5 条台词候选">
                     <svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>AI 生成 3-5 个台词
                   </button>
@@ -576,6 +582,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

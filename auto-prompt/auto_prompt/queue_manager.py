@@ -70,6 +70,9 @@ class QueueManager:
         self._streaming_stage = ""
         self._streaming_raw = ""
         self._streaming_ideas: list[str] = []
+        self._streaming_actions: list[str] = []
+        self._streaming_dialogues: list[str] = []
+        self._streaming_suggest_target = ""
         self._streaming_prompt_en = ""
         self._streaming_prompt_zh = ""
         self._streaming_variant_label = ""
@@ -82,6 +85,31 @@ class QueueManager:
             self._streaming_stage = "optimize_user_prompt"
             self._streaming_raw = raw_text
             self._streaming_ideas = list(ideas)
+            self._streaming_actions = []
+            self._streaming_dialogues = []
+            self._streaming_suggest_target = ""
+            self._streaming_prompt_en = ""
+            self._streaming_prompt_zh = ""
+            self._streaming_variant_label = ""
+            self._streaming_seq += 1
+
+    def _set_streaming_suggest(
+        self,
+        filename: str,
+        target: str,
+        raw_text: str,
+        actions: list[str],
+        dialogues: list[str],
+    ) -> None:
+        with self._lock:
+            self._streaming_active = True
+            self._streaming_file = filename
+            self._streaming_stage = "suggest_constraints"
+            self._streaming_raw = raw_text
+            self._streaming_ideas = []
+            self._streaming_actions = list(actions)
+            self._streaming_dialogues = list(dialogues)
+            self._streaming_suggest_target = target
             self._streaming_prompt_en = ""
             self._streaming_prompt_zh = ""
             self._streaming_variant_label = ""
@@ -102,6 +130,9 @@ class QueueManager:
             self._streaming_stage = stage
             self._streaming_raw = raw_text
             self._streaming_ideas = []
+            self._streaming_actions = []
+            self._streaming_dialogues = []
+            self._streaming_suggest_target = ""
             self._streaming_prompt_en = prompt_en
             self._streaming_prompt_zh = prompt_zh
             self._streaming_variant_label = variant_label
@@ -113,6 +144,8 @@ class QueueManager:
                 self._streaming_active
                 or self._streaming_raw
                 or self._streaming_ideas
+                or self._streaming_actions
+                or self._streaming_dialogues
                 or self._streaming_prompt_en
                 or self._streaming_prompt_zh
             ):
@@ -121,6 +154,9 @@ class QueueManager:
                 self._streaming_stage = ""
                 self._streaming_raw = ""
                 self._streaming_ideas = []
+                self._streaming_actions = []
+                self._streaming_dialogues = []
+                self._streaming_suggest_target = ""
                 self._streaming_prompt_en = ""
                 self._streaming_prompt_zh = ""
                 self._streaming_variant_label = ""
@@ -154,6 +190,9 @@ class QueueManager:
                     "stage": self._streaming_stage,
                     "raw": self._streaming_raw,
                     "ideas": list(self._streaming_ideas),
+                    "actions": list(self._streaming_actions),
+                    "dialogues": list(self._streaming_dialogues),
+                    "suggest_target": self._streaming_suggest_target,
                     "prompt_en": self._streaming_prompt_en,
                     "prompt_zh": self._streaming_prompt_zh,
                     "variant_label": self._streaming_variant_label,
@@ -489,24 +528,31 @@ class QueueManager:
         self._set_stage(stage_names.get(target, "AI 生成限定候选"))
         self._log(f"开始{stage_names.get(target, '生成限定候选')}: {item.filename}")
 
-        res = self.strata_client.suggest_constraints(
-            cfg=cfg,
-            image_path=image_path,
-            target=target,
-            count=4,
-            existing_action=item.action_prompt,
-            existing_dialogue=item.dialogue_prompt,
-            existing_custom=item.custom_prompt,
-            action_system_prompt=self.config_store.read_action_suggester_prompt(),
-            dialogue_system_prompt=self.config_store.read_dialogue_suggester_prompt(),
-            model_override=active_model,
-            stop_event=self._stop_event,
-        )
-        self.project_store.save_constraint_candidates(
-            item.filename,
-            action_candidates=res.actions if target in ("action", "both") and res.actions else None,
-            dialogue_candidates=res.dialogues if target in ("dialogue", "both") and res.dialogues else None,
-        )
+        self._set_streaming_suggest(item.filename, target, "", [], [])
+        try:
+            res = self.strata_client.suggest_constraints(
+                cfg=cfg,
+                image_path=image_path,
+                target=target,
+                count=4,
+                existing_action=item.action_prompt,
+                existing_dialogue=item.dialogue_prompt,
+                existing_custom=item.custom_prompt,
+                action_system_prompt=self.config_store.read_action_suggester_prompt(),
+                dialogue_system_prompt=self.config_store.read_dialogue_suggester_prompt(),
+                model_override=active_model,
+                on_progress=lambda raw, acts, dlgs: self._set_streaming_suggest(
+                    item.filename, target, raw, acts, dlgs
+                ),
+                stop_event=self._stop_event,
+            )
+            self.project_store.save_constraint_candidates(
+                item.filename,
+                action_candidates=res.actions if target in ("action", "both") and res.actions else None,
+                dialogue_candidates=res.dialogues if target in ("dialogue", "both") and res.dialogues else None,
+            )
+        finally:
+            self._clear_streaming()
         restored = "done" if item.prompt_en else (prev_status if prev_status != "running" else "pending")
         self.project_store.set_status(item.filename, restored, "")
         self._log(
@@ -652,6 +698,7 @@ class QueueManager:
                 model=res.model,
                 elapsed_sec=res.elapsed_sec,
                 warnings=res.warnings,
+                touch_generated_at=True,
             )
         else:
             self.project_store.save_generation_result(

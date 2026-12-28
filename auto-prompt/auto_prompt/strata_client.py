@@ -910,6 +910,7 @@ class StrataClient:
         action_system_prompt: str = "",
         dialogue_system_prompt: str = "",
         model_override: str = "",
+        on_progress: Callable[[str, list[str], list[str]], None] | None = None,
         stop_event: threading.Event | None = None,
     ) -> ConstraintSuggestionsResult:
         """Generate 3-5 action and/or dialogue candidate constraints grounded in the image."""
@@ -923,14 +924,30 @@ class StrataClient:
             dialogue_system_prompt=dialogue_system_prompt,
         )
         temp = max(cfg.temperature, 0.55)
-        raw_text, model_name, elapsed, _ = self._call_vision_chat(
-            cfg=cfg,
-            system_prompt=sys_prompt,
-            image_path=image_path,
-            user_text=user_text,
-            model_override=model_override,
-            temperature_override=min(1.0, temp),
-        )
+        if on_progress is not None:
+            def _handle_delta(accumulated: str) -> None:
+                a_list, d_list = parse_constraint_candidates(accumulated, target=target)
+                on_progress(accumulated, a_list, d_list)
+
+            raw_text, model_name, elapsed, _ = self._call_vision_chat_stream(
+                cfg=cfg,
+                system_prompt=sys_prompt,
+                image_path=image_path,
+                user_text=user_text,
+                model_override=model_override,
+                temperature_override=min(1.0, temp),
+                on_delta=_handle_delta,
+                stop_event=stop_event,
+            )
+        else:
+            raw_text, model_name, elapsed, _ = self._call_vision_chat(
+                cfg=cfg,
+                system_prompt=sys_prompt,
+                image_path=image_path,
+                user_text=user_text,
+                model_override=model_override,
+                temperature_override=min(1.0, temp),
+            )
         if stop_event is not None and stop_event.is_set():
             raise StrataError("用户已停止生成。")
         actions, dialogues = parse_constraint_candidates(raw_text, target=target)

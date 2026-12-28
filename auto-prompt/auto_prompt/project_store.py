@@ -331,13 +331,23 @@ class ProjectStore:
         return self.get_project_summary()
 
     def _sorted_items_locked(self) -> list[ImageItem]:
-        """Sort generated items by generated_at descending (newest first), then pending items naturally."""
-        generated = [self._items[k] for k in self._order if self._items[k].generated_at]
-        ungenerated = [self._items[k] for k in self._order if not self._items[k].generated_at]
+        """Sort running items first, then generated items by generated_at descending (newest first), then pending items naturally."""
+        running = [self._items[k] for k in self._order if self._items[k].status == "running"]
+        generated = [
+            self._items[k]
+            for k in self._order
+            if self._items[k].status != "running" and self._items[k].generated_at
+        ]
+        ungenerated = [
+            self._items[k]
+            for k in self._order
+            if self._items[k].status != "running" and not self._items[k].generated_at
+        ]
+        running.sort(key=lambda i: _natural_sort_key(i.filename))
         generated.sort(key=lambda i: _natural_sort_key(i.filename))
         generated.sort(key=lambda i: i.generated_at, reverse=True)
         ungenerated.sort(key=lambda i: _natural_sort_key(i.filename))
-        return generated + ungenerated
+        return running + generated + ungenerated
 
     def get_project_summary(self) -> dict[str, Any]:
         with self._lock:
@@ -623,6 +633,7 @@ class ProjectStore:
         model: str | None = None,
         elapsed_sec: float | None = None,
         warnings: list[str] | None = None,
+        touch_generated_at: bool = False,
     ) -> ImageItem | None:
         with self._lock:
             item = self._items.get(filename)
@@ -664,7 +675,10 @@ class ProjectStore:
                 item.prompt_zh = str(item.variants[0].get("prompt_zh", ""))
             item.status = "done" if item.prompt_en else item.status
             item.error = ""
-            item.updated_at = _now_iso()
+            now_ts = _now_iso()
+            if touch_generated_at:
+                item.generated_at = now_ts
+            item.updated_at = now_ts
             self._write_item_bundle_locked(item)
             self._sync_summary_files_locked()
             return ImageItem(**item.to_dict())
