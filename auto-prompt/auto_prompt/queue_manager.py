@@ -504,12 +504,15 @@ class QueueManager:
                 on_progress=lambda raw, ideas: self._set_streaming_optimize(item.filename, raw, ideas),
                 stop_event=self._stop_event,
             )
-            self.project_store.save_optimized_prompts(item.filename, opt_res.ideas)
+            self.project_store.save_optimized_prompts(
+                item.filename,
+                opt_res.ideas,
+                clear_existing_prompts=True,
+            )
         finally:
             self._clear_streaming()
-        restored = "done" if item.prompt_en else (prev_status if prev_status != "running" else "pending")
-        self.project_store.set_status(item.filename, restored, "")
-        self._log(f"用户词优化完成: {item.filename}（共 {len(opt_res.ideas)} 条，耗时 {opt_res.elapsed_sec}s）")
+        self.project_store.set_status(item.filename, "pending", "")
+        self._log(f"用户词优化完成（已清空旧 H3 提示词）: {item.filename}（共 {len(opt_res.ideas)} 条，耗时 {opt_res.elapsed_sec}s）")
 
     def _run_suggest_constraints(
         self,
@@ -602,11 +605,11 @@ class QueueManager:
 
             retry_user_text = (
                 f"{user_text}\n\n"
-                "CRITICAL FORMAT CORRECTION (previous attempt had format issues: "
-                f"{'; '.join(warnings)}):\n"
-                "1. Start the English prompt with the exact first-frame alignment line containing <Picture 1> and 0.00 seconds.\n"
-                "2. Include all three exact lowercase headers: integrated_multimodal_description:, overall_soundscape:, non_diegetic_music:.\n"
-                "3. Strictly separate the English prompt and Chinese translation using ===H3_PROMPT_EN=== and ===TRANSLATION_ZH===."
+                "【重要格式纠偏】（上次输出存在格式问题："
+                f"{'；'.join(warnings)}）：\n"
+                "1. 首行必须包含 <Picture 1> 与 0.00 秒对齐说明。\n"
+                "2. 必须按顺序包含 3 个小写段头：integrated_multimodal_description:、overall_soundscape:、non_diegetic_music:。\n"
+                "3. 仅输出纯净中文 H3 提示词，不要输出英文版，不要输出任何 === 分隔符或 Markdown 代码块。"
             )
             try:
                 if filename:

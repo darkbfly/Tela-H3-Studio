@@ -491,9 +491,11 @@
           enEl.value = enText;
           enEl.scrollTop = enEl.scrollHeight;
         } else if (!enText && !enEl.value) {
-          enEl.placeholder = "AI 正在思考并流式生成英文 H3 提示词...";
+          enEl.placeholder = "AI 正在思考并流式生成中文 H3 提示词...";
         }
       }
+      const zhBlock = $("detailPromptZhBlock");
+      if (zhBlock) zhBlock.classList.toggle("hidden", !zhText);
       if (zhEl) {
         zhEl.readOnly = true;
         zhEl.classList.add("streaming");
@@ -686,6 +688,10 @@
 
     const enVal = activeV ? activeV.prompt_en || "" : item.prompt_en || "";
     const zhVal = activeV ? activeV.prompt_zh || "" : item.prompt_zh || "";
+    const zhBlock = $("detailPromptZhBlock");
+    if (zhBlock && !isStreamingH3For(item.filename)) {
+      zhBlock.classList.toggle("hidden", !zhVal);
+    }
 
     if (!renderH3StreamingState(item.filename)) {
       if (!fromPoll || !isSame || !state.detailDirty.en) {

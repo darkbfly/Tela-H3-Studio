@@ -150,16 +150,16 @@ def parse_bilingual_output(raw_text: str) -> tuple[str, str]:
     return cleaned, ""
 
 
-def validate_h3_prompt(prompt_en: str, finish_reason: str = "") -> list[str]:
+def validate_h3_prompt(prompt_text: str, finish_reason: str = "") -> list[str]:
     """Run MiniMax-H3 I2VA format health checks and return list of warning messages."""
     warnings: list[str] = []
-    text = (prompt_en or "").strip()
+    text = (prompt_text or "").strip()
 
     if (finish_reason or "").strip().lower() == "length":
         warnings.append("输出达到 max_tokens 上限，可能被截断")
 
     if not text:
-        warnings.append("英文 H3 提示词为空")
+        warnings.append("H3 提示词为空")
         return warnings
 
     first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
@@ -172,14 +172,7 @@ def validate_h3_prompt(prompt_en: str, finish_reason: str = "") -> list[str]:
         warnings.append(f"缺少必需段头: {', '.join(missing)}")
 
     if _RESIDUAL_MARKER_RE.search(text):
-        warnings.append("英文区混入残余分隔符标记")
-
-    # Strip dialogue <d>...</d> and quoted on-screen text "..." before checking leaked Chinese prose
-    stripped = _DIALOGUE_TAG_RE.sub("", text)
-    stripped = _QUOTED_TEXT_RE.sub("", stripped)
-    cjk_count = len(_CJK_CHAR_RE.findall(stripped))
-    if cjk_count >= 8:
-        warnings.append(f"英文区疑似混入中文内容（检测到 {cjk_count} 个汉字）")
+        warnings.append("提示词混入残余分隔符标记")
 
     return warnings
 
@@ -434,14 +427,14 @@ def compose_user_instruction(
     var_note = ""
     if variation_total > 1 and not optimized_prompt.strip():
         var_note = (
-            f"\n\nCreative variation requirement: This is variation #{variation_index} of {variation_total}. "
-            "Choose a distinct camera movement, pacing, or character micro-action compared to other takes."
+            f"\n\n创意变体要求：这是第 {variation_index}/{variation_total} 个版本，"
+            "请在运镜方式、节奏或人物动作设计上与其他版本有明显区分。"
         )
 
     return (
-        "Please analyze the attached image (<Picture 1>) as the exact first frame (0.00s) "
-        "and write the MiniMax-H3 I2VA prompt plus Chinese translation strictly following the system instructions.\n\n"
-        f"User instructions / constraints:\n{combined}{var_note}"
+        "请仔细分析附带的首帧参考图（<Picture 1>，对应 0.00 秒），严格遵循系统提示词规范，"
+        "仅输出【中文】MiniMax-H3 I2VA 提示词（保留标准结构标签与小写段头，不要输出英文版，不要输出双语对照，不要使用 Markdown 代码块）。\n\n"
+        f"用户要求 / 限定条件：\n{combined}{var_note}"
     )
 
 
@@ -452,19 +445,18 @@ def compose_refine_instruction(
     global_prompt: str = "",
     custom_prompt: str = "",
 ) -> str:
-    """Build user prompt for refining an existing H3 prompt based on user feedback."""
+    """Build user prompt for refining an existing Chinese H3 prompt based on user feedback."""
     parts = [
-        "Please revise the existing MiniMax-H3 I2VA prompt for the attached image (<Picture 1>) "
-        "according to the user's modification request below.",
-        "Keep the exact official MiniMax-H3 I2VA format (first-frame alignment line + 3 lowercase sections) "
-        "and output both ===H3_PROMPT_EN=== and ===TRANSLATION_ZH=== blocks.",
-        f"\nCurrent English H3 Prompt:\n{current_prompt_en.strip()}",
+        "请结合附带的首帧参考图（<Picture 1>）以及下方用户的修改意见，对现有的中文 MiniMax-H3 I2VA 提示词进行改写。",
+        "保持标准 MiniMax-H3 I2VA 结构（首帧对齐行 + 3 个小写段头 integrated_multimodal_description: / overall_soundscape: / non_diegetic_music:），"
+        "仅输出修改后的【中文】H3 提示词，不要输出英文版，不要输出 Markdown 代码块。",
+        f"\n当前 H3 提示词：\n{current_prompt_en.strip()}",
     ]
     if custom_prompt.strip():
-        parts.append(f"\nImage-specific constraints to preserve:\n{custom_prompt.strip()}")
+        parts.append(f"\n需保留的单图限定条件：\n{custom_prompt.strip()}")
     elif global_prompt.strip():
-        parts.append(f"\nGlobal constraints:\n{global_prompt.strip()}")
-    parts.append(f"\nModification request:\n{refine_instruction.strip()}")
+        parts.append(f"\n全局限定条件：\n{global_prompt.strip()}")
+    parts.append(f"\n修改意见：\n{refine_instruction.strip()}")
     return "\n".join(parts)
 
 

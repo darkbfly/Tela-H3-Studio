@@ -114,7 +114,7 @@ class MockStrataClient(StrataClient):
                 warnings=validate_h3_prompt(en_bad, finish_reason="length"),
             )
 
-        is_refine = "Modification request:" in user_text
+        is_refine = ("Modification request:" in user_text) or ("修改意见：" in user_text)
         tag = "REFINED" if is_refine else f"GEN#{len(self.calls)}"
         en = (
             "For the target video, at 0.00 seconds into the target video, "
@@ -184,11 +184,19 @@ class TestStrataParsingAndImage(unittest.TestCase):
         self.assertEqual(validate_h3_prompt(en, finish_reason="stop"), [])
 
         # Missing alignment + missing sections + truncation should report warnings
-        bad_warns = validate_h3_prompt("integrated_multimodal_description: [Shot 1] 这是一大段不小心混进来的中文描述文字", finish_reason="length")
+        bad_warns = validate_h3_prompt("integrated_multimodal_description: [Shot 1] 这是一段缺少首帧和段头的中文描述", finish_reason="length")
         self.assertTrue(any("截断" in w for w in bad_warns))
         self.assertTrue(any("首帧对齐" in w for w in bad_warns))
         self.assertTrue(any("overall_soundscape:" in w for w in bad_warns))
-        self.assertTrue(any("中文" in w for w in bad_warns))
+
+        # Pure Chinese H3 prompt with proper structure should pass with 0 warnings
+        zh_only_valid = (
+            "对于目标视频，在目标视频的 0.00 秒处，<Picture 1>（来自 [Shot 1]）被完全引用。\n\n"
+            "integrated_multimodal_description: [Shot 1] 实拍电影质感，中景镜头缓慢推进。\n\n"
+            "overall_soundscape: 轻微风声与柔和环境底噪。\n\n"
+            "non_diegetic_music: N/A"
+        )
+        self.assertEqual(validate_h3_prompt(zh_only_valid, finish_reason="stop"), [])
 
     def test_unclosed_think_block(self) -> None:
         self.assertEqual(strip_thinking_and_fences("hello <think>cut off"), "hello")
@@ -552,16 +560,21 @@ class TestWebAppEndToEnd(unittest.TestCase):
         items_after_refine = self.client.get("/api/items").json()["items"]
         self.assertEqual([i["filename"] for i in items_after_refine], ["shot_1.png", "shot_10.webp", "shot_2.jpg"])
 
-        # Optimize-only on shot_2.jpg -> shot_2.jpg must also jump to the very front!
+        # Optimize-only on shot_1.png (which already had H3 prompt) -> clears old H3 prompt & moves to top!
         with self.proj_store._lock:
             self.proj_store._items["shot_1.png"].generated_at = "2026-01-01 12:00:00"
         self.client.post(
             "/api/queue/single",
-            json={"filename": "shot_2.jpg", "action": "optimize_only"},
+            json={"filename": "shot_1.png", "action": "optimize_only"},
         )
         self._wait_queue_idle()
+        shot1_after_opt = self.client.get("/api/items/shot_1.png").json()
+        self.assertEqual(shot1_after_opt["status"], "pending")
+        self.assertEqual(shot1_after_opt["prompt_en"], "")
+        self.assertEqual(shot1_after_opt["variants"], [])
+        self.assertTrue(len(shot1_after_opt["optimized_prompts"]) >= 1)
         items_after_opt = self.client.get("/api/items").json()["items"]
-        self.assertEqual([i["filename"] for i in items_after_opt], ["shot_2.jpg", "shot_1.png", "shot_10.webp"])
+        self.assertEqual(items_after_opt[0]["filename"], "shot_1.png")
 
 
 class TelaIntegrationTests(unittest.TestCase):

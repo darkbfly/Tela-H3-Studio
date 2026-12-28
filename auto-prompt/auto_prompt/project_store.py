@@ -506,12 +506,34 @@ class ProjectStore:
             self._sync_summary_files_locked()
             return ImageItem(**item.to_dict())
 
-    def save_optimized_prompts(self, filename: str, optimized_prompts: list[str]) -> ImageItem | None:
+    def save_optimized_prompts(
+        self,
+        filename: str,
+        optimized_prompts: list[str],
+        *,
+        clear_existing_prompts: bool = True,
+    ) -> ImageItem | None:
         with self._lock:
             item = self._items.get(filename)
             if not item:
                 return None
             item.optimized_prompts = [str(x).strip() for x in optimized_prompts if str(x).strip()]
+            if clear_existing_prompts:
+                item.prompt_en = ""
+                item.prompt_zh = ""
+                item.variants = []
+                item.warnings = []
+                item.error = ""
+                item.status = "pending"
+                # Remove stale prompt .txt files in item's output folder (keep the image file intact)
+                if item.output_folder:
+                    out_dir = Path(item.output_folder)
+                    if out_dir.is_dir():
+                        for old_txt in out_dir.glob(f"{item.stem}*.txt"):
+                            try:
+                                old_txt.unlink()
+                            except OSError:
+                                pass
             now_ts = _now_iso()
             item.generated_at = now_ts
             item.updated_at = now_ts
