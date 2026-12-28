@@ -416,6 +416,23 @@ class TelaServeTests(unittest.TestCase):
         self.assertEqual(mgr._api_key, "")
         self.assertFalse(mgr._is_proc_alive())
 
+    def test_translate_strips_path_separators_from_lora_for_serve(self):
+        cmd = [
+            "tela.exe", "render",
+            "--checkpoint", "minimax-h3-fl2va-int4.safetensors",
+            "--lora", r"E:\ComfyUI\models\loras\sub\my_lora_v1.safetensors:0.8:branch",
+            "--lora", "folder/second_lora.safetensors:1.0",
+            "--prompt", "test prompt",
+            "-o", "out.mp4",
+        ]
+        endpoint, payload, _flags, _out, reason = translate_tela_render_cmd_to_serve(cmd)
+        self.assertEqual(reason, "")
+        self.assertEqual(endpoint, "/v1/videos")
+        self.assertEqual(
+            payload["lora"],
+            ["my_lora_v1.safetensors:0.8:branch", "second_lora.safetensors:1.0"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

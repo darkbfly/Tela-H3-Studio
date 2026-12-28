@@ -193,6 +193,13 @@ def _file_to_data_uri(raw_path: str) -> tuple[str | None, str]:
         return None, f"读取参考图片失败：{exc}"
 
 
+def _normalize_serve_lora_spec(spec: str) -> str:
+    """Strips directory path separators from a `--lora` spec so `tela serve` accepts it."""
+    path_part, mod_part = _parse_ref_path_and_suffix(spec)
+    bare = path_part.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    return f"{bare}{mod_part}" if bare else ""
+
+
 def _parse_ref_path_and_suffix(spec: str) -> tuple[str, str]:
     """Splits a `tela --ref <path>[:modifier...]` spec safely on Windows drive letters."""
     s = str(spec or "").strip()
@@ -284,7 +291,9 @@ def translate_tela_render_cmd_to_serve(
                 return None, None, [], None, "参数 --lora 缺少值"
             val = str(cmd[i + 1]).strip()
             if val and val.lower() != "none":
-                loras.append(val)
+                norm = _normalize_serve_lora_spec(val)
+                if norm:
+                    loras.append(norm)
             i += 2
             continue
 
