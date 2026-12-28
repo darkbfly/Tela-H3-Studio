@@ -512,7 +512,9 @@ class ProjectStore:
             if not item:
                 return None
             item.optimized_prompts = [str(x).strip() for x in optimized_prompts if str(x).strip()]
-            item.updated_at = _now_iso()
+            now_ts = _now_iso()
+            item.generated_at = now_ts
+            item.updated_at = now_ts
             self._sync_summary_files_locked()
             return ImageItem(**item.to_dict())
 
@@ -531,7 +533,9 @@ class ProjectStore:
                 item.action_candidates = [str(x).strip() for x in action_candidates if str(x).strip()]
             if dialogue_candidates is not None:
                 item.dialogue_candidates = [str(x).strip() for x in dialogue_candidates if str(x).strip()]
-            item.updated_at = _now_iso()
+            now_ts = _now_iso()
+            item.generated_at = now_ts
+            item.updated_at = now_ts
             self._sync_summary_files_locked()
             return ImageItem(**item.to_dict())
 

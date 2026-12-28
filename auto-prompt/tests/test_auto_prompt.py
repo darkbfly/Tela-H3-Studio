@@ -552,6 +552,17 @@ class TestWebAppEndToEnd(unittest.TestCase):
         items_after_refine = self.client.get("/api/items").json()["items"]
         self.assertEqual([i["filename"] for i in items_after_refine], ["shot_1.png", "shot_10.webp", "shot_2.jpg"])
 
+        # Optimize-only on shot_2.jpg -> shot_2.jpg must also jump to the very front!
+        with self.proj_store._lock:
+            self.proj_store._items["shot_1.png"].generated_at = "2026-01-01 12:00:00"
+        self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_2.jpg", "action": "optimize_only"},
+        )
+        self._wait_queue_idle()
+        items_after_opt = self.client.get("/api/items").json()["items"]
+        self.assertEqual([i["filename"] for i in items_after_opt], ["shot_2.jpg", "shot_1.png", "shot_10.webp"])
+
 
 class TelaIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
