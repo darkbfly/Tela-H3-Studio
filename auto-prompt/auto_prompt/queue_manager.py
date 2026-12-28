@@ -497,6 +497,8 @@ class QueueManager:
             existing_action=item.action_prompt,
             existing_dialogue=item.dialogue_prompt,
             existing_custom=item.custom_prompt,
+            action_system_prompt=self.config_store.read_action_suggester_prompt(),
+            dialogue_system_prompt=self.config_store.read_dialogue_suggester_prompt(),
             model_override=active_model,
             stop_event=self._stop_event,
         )

@@ -3,6 +3,8 @@
     config: null,
     systemPrompts: [],
     optimizerPrompt: "",
+    actionSuggesterPrompt: "",
+    dialogueSuggesterPrompt: "",
     items: [],
     counts: { total: 0, pending: 0, running: 0, done: 0, warning: 0, error: 0, locked: 0 },
     inputDir: "",
@@ -117,6 +119,8 @@
     state.config = cfg;
     state.systemPrompts = lib.prompts || [];
     state.optimizerPrompt = lib.optimizer_prompt || "";
+    state.actionSuggesterPrompt = lib.action_suggester_prompt || "";
+    state.dialogueSuggesterPrompt = lib.dialogue_suggester_prompt || "";
 
     $("globalPromptQuick").value = cfg.global_user_prompt || "";
     $("customPromptMode").value = cfg.custom_prompt_mode || "append";
@@ -924,6 +928,8 @@
 
     syncModalPromptSelect((cfg.selected_system_prompts || [])[0] || "");
     $("cfgOptimizerPrompt").value = state.optimizerPrompt || "";
+    $("cfgActionSuggesterPrompt").value = state.actionSuggesterPrompt || "";
+    $("cfgDialogueSuggesterPrompt").value = state.dialogueSuggesterPrompt || "";
     $("settingsModal").classList.remove("hidden");
     refreshTelaRecipes(cfg.tela_base_url || "", true);
   }
@@ -960,6 +966,14 @@
       await api("/api/optimizer-prompt", {
         method: "PUT",
         body: JSON.stringify({ content: $("cfgOptimizerPrompt").value }),
+      });
+      await api("/api/action-suggester-prompt", {
+        method: "PUT",
+        body: JSON.stringify({ content: $("cfgActionSuggesterPrompt").value }),
+      });
+      await api("/api/dialogue-suggester-prompt", {
+        method: "PUT",
+        body: JSON.stringify({ content: $("cfgDialogueSuggesterPrompt").value }),
       });
 
       await loadConfigAndPrompts();
@@ -1684,6 +1698,8 @@
         const tab = btn.dataset.tab;
         $("tabSysPrompts").classList.toggle("hidden", tab !== "sys");
         $("tabOptPrompt").classList.toggle("hidden", tab !== "opt");
+        $("tabActionPrompt").classList.toggle("hidden", tab !== "act");
+        $("tabDialoguePrompt").classList.toggle("hidden", tab !== "dlg");
       });
     });
 
@@ -1747,6 +1763,28 @@
         state.optimizerPrompt = res.content || "";
         $("cfgOptimizerPrompt").value = state.optimizerPrompt;
         toast("已恢复默认 AI 优化用户词指令");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    $("btnResetActionPrompt").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/action-suggester-prompt/reset", { method: "POST" });
+        state.actionSuggesterPrompt = res.content || "";
+        $("cfgActionSuggesterPrompt").value = state.actionSuggesterPrompt;
+        toast("已恢复默认动作候选指令");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    $("btnResetDialoguePrompt").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/dialogue-suggester-prompt/reset", { method: "POST" });
+        state.dialogueSuggesterPrompt = res.content || "";
+        $("cfgDialogueSuggesterPrompt").value = state.dialogueSuggesterPrompt;
+        toast("已恢复默认台词候选指令");
       } catch (err) {
         toast(err.message, "err");
       }

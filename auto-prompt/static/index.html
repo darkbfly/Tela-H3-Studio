@@ -518,7 +518,9 @@
         <!-- Prompt Editor Tabs -->
         <div class="modal-tabs">
           <button class="modal-tab active" data-tab="sys">H3 系统提示词模板库</button>
-          <button class="modal-tab" data-tab="opt"><svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>AI 优化用户词指令 (user_prompt_optimizer.md)</button>
+          <button class="modal-tab" data-tab="opt"><svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>AI 优化用户词指令</button>
+          <button class="modal-tab" data-tab="act"><svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>动作候选指令 (action_suggester.md)</button>
+          <button class="modal-tab" data-tab="dlg"><svg class="ico ico-sm ico-accent"><use href="#i-sparkles"/></svg>台词候选指令 (dialogue_suggester.md)</button>
         </div>
 
         <!-- Tab 1: Multi System Prompts -->
@@ -540,6 +542,24 @@
           </div>
           <textarea id="cfgOptimizerPrompt" class="mono-area" rows="18"></textarea>
         </div>
+
+        <!-- Tab 3: Action Suggester Prompt -->
+        <div id="tabActionPrompt" class="panel-block hidden">
+          <div class="block-head">
+            <label for="cfgActionSuggesterPrompt">「AI 生成 3-5 个动作限定」系统指令（prompts/action_suggester.md）</label>
+            <button class="btn btn-xs" id="btnResetActionPrompt"><svg class="ico ico-sm"><use href="#i-rotate"/></svg>恢复默认动作指令</button>
+          </div>
+          <textarea id="cfgActionSuggesterPrompt" class="mono-area" rows="18"></textarea>
+        </div>
+
+        <!-- Tab 4: Dialogue Suggester Prompt -->
+        <div id="tabDialoguePrompt" class="panel-block hidden">
+          <div class="block-head">
+            <label for="cfgDialogueSuggesterPrompt">「AI 生成 3-5 个台词限定」系统指令（prompts/dialogue_suggester.md）</label>
+            <button class="btn btn-xs" id="btnResetDialoguePrompt"><svg class="ico ico-sm"><use href="#i-rotate"/></svg>恢复默认台词指令</button>
+          </div>
+          <textarea id="cfgDialogueSuggesterPrompt" class="mono-area" rows="18"></textarea>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn" id="btnCancelSettings">取消</button>
@@ -556,6 +576,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

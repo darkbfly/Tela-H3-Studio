@@ -14,6 +14,13 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = APP_ROOT / "config.json"
 PROMPTS_DIR = APP_ROOT / "prompts"
 OPTIMIZER_PROMPT_FILENAME = "user_prompt_optimizer.md"
+ACTION_SUGGESTER_FILENAME = "action_suggester.md"
+DIALOGUE_SUGGESTER_FILENAME = "dialogue_suggester.md"
+RESERVED_HELPER_PROMPTS = {
+    OPTIMIZER_PROMPT_FILENAME.lower(),
+    ACTION_SUGGESTER_FILENAME.lower(),
+    DIALOGUE_SUGGESTER_FILENAME.lower(),
+}
 DEFAULT_SYSTEM_PROMPT_FILENAME = "01_H3标准电影_I2VA.md"
 LEGACY_SYSTEM_PROMPT_FILENAME = "system_prompt.md"
 
@@ -31,8 +38,8 @@ def sanitize_prompt_filename(name: str) -> str:
         raise ValueError("模板名称不能为空")
     if not clean.lower().endswith((".md", ".txt")):
         clean = f"{clean}.md"
-    if clean.lower() == OPTIMIZER_PROMPT_FILENAME.lower():
-        raise ValueError("该名称为系统保留的优化器模板文件名，请换一个名称")
+    if clean.lower() in RESERVED_HELPER_PROMPTS:
+        raise ValueError("该名称为系统保留的辅助提示词文件名，请换一个名称")
     return clean
 
 
@@ -212,7 +219,7 @@ class ConfigStore:
             for p in self.prompts_dir.iterdir()
             if p.is_file()
             and p.suffix.lower() in (".md", ".txt")
-            and p.name.lower() != OPTIMIZER_PROMPT_FILENAME.lower()
+            and p.name.lower() not in RESERVED_HELPER_PROMPTS
         ]
         # Hide legacy system_prompt.md if numbered presets exist
         names_lower = {p.name.lower() for p in files}
@@ -300,6 +307,42 @@ class ConfigStore:
     def reset_optimizer_prompt(self) -> str:
         content = self._builtin_snapshots.get(OPTIMIZER_PROMPT_FILENAME, "")
         self.write_optimizer_prompt(content)
+        return content
+
+    # ---------------- Action & Dialogue Suggester Prompts ----------------
+
+    def read_action_suggester_prompt(self) -> str:
+        path = self.prompts_dir / ACTION_SUGGESTER_FILENAME
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+        return self._builtin_snapshots.get(ACTION_SUGGESTER_FILENAME, "")
+
+    def write_action_suggester_prompt(self, content: str) -> Path:
+        self.prompts_dir.mkdir(parents=True, exist_ok=True)
+        path = self.prompts_dir / ACTION_SUGGESTER_FILENAME
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def reset_action_suggester_prompt(self) -> str:
+        content = self._builtin_snapshots.get(ACTION_SUGGESTER_FILENAME, "")
+        self.write_action_suggester_prompt(content)
+        return content
+
+    def read_dialogue_suggester_prompt(self) -> str:
+        path = self.prompts_dir / DIALOGUE_SUGGESTER_FILENAME
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+        return self._builtin_snapshots.get(DIALOGUE_SUGGESTER_FILENAME, "")
+
+    def write_dialogue_suggester_prompt(self, content: str) -> Path:
+        self.prompts_dir.mkdir(parents=True, exist_ok=True)
+        path = self.prompts_dir / DIALOGUE_SUGGESTER_FILENAME
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def reset_dialogue_suggester_prompt(self) -> str:
+        content = self._builtin_snapshots.get(DIALOGUE_SUGGESTER_FILENAME, "")
+        self.write_dialogue_suggester_prompt(content)
         return content
 
     # ---------------- Legacy single-prompt helpers ----------------

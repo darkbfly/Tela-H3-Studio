@@ -185,6 +185,8 @@ def create_app(
             "prompts": cfg_store.list_system_prompts(),
             "selected": cfg.selected_system_prompts,
             "optimizer_prompt": cfg_store.read_optimizer_prompt(),
+            "action_suggester_prompt": cfg_store.read_action_suggester_prompt(),
+            "dialogue_suggester_prompt": cfg_store.read_dialogue_suggester_prompt(),
         }
 
     @app.post("/api/system-prompts")
@@ -230,6 +232,32 @@ def create_app(
     @app.post("/api/optimizer-prompt/reset")
     def reset_optimizer_prompt() -> dict[str, Any]:
         return {"ok": True, "content": cfg_store.reset_optimizer_prompt()}
+
+    @app.get("/api/action-suggester-prompt")
+    def get_action_suggester_prompt() -> dict[str, Any]:
+        return {"content": cfg_store.read_action_suggester_prompt()}
+
+    @app.put("/api/action-suggester-prompt")
+    def put_action_suggester_prompt(body: SystemPromptRequest) -> dict[str, Any]:
+        saved = cfg_store.write_action_suggester_prompt(body.content)
+        return {"ok": True, "path": str(saved)}
+
+    @app.post("/api/action-suggester-prompt/reset")
+    def reset_action_suggester_prompt() -> dict[str, Any]:
+        return {"ok": True, "content": cfg_store.reset_action_suggester_prompt()}
+
+    @app.get("/api/dialogue-suggester-prompt")
+    def get_dialogue_suggester_prompt() -> dict[str, Any]:
+        return {"content": cfg_store.read_dialogue_suggester_prompt()}
+
+    @app.put("/api/dialogue-suggester-prompt")
+    def put_dialogue_suggester_prompt(body: SystemPromptRequest) -> dict[str, Any]:
+        saved = cfg_store.write_dialogue_suggester_prompt(body.content)
+        return {"ok": True, "path": str(saved)}
+
+    @app.post("/api/dialogue-suggester-prompt/reset")
+    def reset_dialogue_suggester_prompt() -> dict[str, Any]:
+        return {"ok": True, "content": cfg_store.reset_dialogue_suggester_prompt()}
 
     # Legacy single-prompt endpoints kept for compatibility
     @app.get("/api/system-prompt")

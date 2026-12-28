@@ -270,12 +270,14 @@ def compose_constraint_suggestion_prompts(
     existing_action: str = "",
     existing_dialogue: str = "",
     existing_custom: str = "",
+    action_system_prompt: str = "",
+    dialogue_system_prompt: str = "",
 ) -> tuple[str, str]:
     """Build (system_prompt, user_text) for generating 3-5 action and/or dialogue candidates."""
     tgt = (target or "both").strip().lower()
     n = max(3, min(5, int(count or 4)))
 
-    sys_prompt = (
+    default_sys = (
         "你是一位资深 AI 视频分镜导演与台词编剧。"
         "请仔细观察附带的首帧参考图（<Picture 1>），结合人物外貌、姿势、服装、手部、道具与场景氛围，"
         "为用户构思具体、可直接用于视频生成的中文限定提示词候选项。\n"
@@ -285,6 +287,22 @@ def compose_constraint_suggestion_prompts(
         "3. 每条候选之间必须有明显差异，不要换词重复。\n"
         "4. 严格按指定分隔符输出，不要输出 Markdown 代码块，不要输出额外解释。"
     )
+
+    act_sys = (action_system_prompt or "").strip()
+    dlg_sys = (dialogue_system_prompt or "").strip()
+    if tgt == "action" and act_sys:
+        sys_prompt = act_sys
+    elif tgt == "dialogue" and dlg_sys:
+        sys_prompt = dlg_sys
+    elif tgt == "both" and (act_sys or dlg_sys):
+        blocks: list[str] = []
+        if act_sys:
+            blocks.append(f"【动作限定生成规范】\n{act_sys}")
+        if dlg_sys:
+            blocks.append(f"【台词限定生成规范】\n{dlg_sys}")
+        sys_prompt = "\n\n".join(blocks)
+    else:
+        sys_prompt = default_sys
 
     context_parts: list[str] = []
     if existing_action.strip():
@@ -889,6 +907,8 @@ class StrataClient:
         existing_action: str = "",
         existing_dialogue: str = "",
         existing_custom: str = "",
+        action_system_prompt: str = "",
+        dialogue_system_prompt: str = "",
         model_override: str = "",
         stop_event: threading.Event | None = None,
     ) -> ConstraintSuggestionsResult:
@@ -899,6 +919,8 @@ class StrataClient:
             existing_action=existing_action,
             existing_dialogue=existing_dialogue,
             existing_custom=existing_custom,
+            action_system_prompt=action_system_prompt,
+            dialogue_system_prompt=dialogue_system_prompt,
         )
         temp = max(cfg.temperature, 0.55)
         raw_text, model_name, elapsed, _ = self._call_vision_chat(

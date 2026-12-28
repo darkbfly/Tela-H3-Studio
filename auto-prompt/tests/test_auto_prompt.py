@@ -900,9 +900,15 @@ class ConstraintSuggestionsTests(unittest.TestCase):
                 existing_action: str = "",
                 existing_dialogue: str = "",
                 existing_custom: str = "",
+                action_system_prompt: str = "",
+                dialogue_system_prompt: str = "",
                 model_override: str = "",
                 stop_event=None,
             ) -> ConstraintSuggestionsResult:
+                self.last_suggest_prompts = {
+                    "action_system_prompt": action_system_prompt,
+                    "dialogue_system_prompt": dialogue_system_prompt,
+                }
                 actions = [f"动作方案{i}：主体大幅度转身并抬手" for i in range(1, count + 1)] if target in ("action", "both") else []
                 dialogues = [f"台词方案{i}：「……别停，看着我。」（轻声挑逗）" for i in range(1, count + 1)] if target in ("dialogue", "both") else []
                 return ConstraintSuggestionsResult(
@@ -998,6 +1004,39 @@ class ConstraintSuggestionsTests(unittest.TestCase):
         self.assertIn("【台词限定】", last_call["user_text"])
         self.assertIn("台词方案2", last_call["user_text"])
         self.assertIn("【其他限定】", last_call["user_text"])
+
+    def test_custom_action_and_dialogue_suggester_prompts_api(self) -> None:
+        # Reserved helper prompts should not appear in H3 system prompt list
+        lib = self.client.get("/api/system-prompts").json()
+        names = [p["name"] for p in lib["prompts"]]
+        self.assertNotIn("action_suggester.md", names)
+        self.assertNotIn("dialogue_suggester.md", names)
+        self.assertTrue(lib["action_suggester_prompt"])
+        self.assertTrue(lib["dialogue_suggester_prompt"])
+
+        # Update both custom prompts via API
+        self.assertEqual(
+            self.client.put("/api/action-suggester-prompt", json={"content": "自定义动作指令XYZ"}).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.put("/api/dialogue-suggester-prompt", json={"content": "自定义台词指令ABC"}).status_code,
+            200,
+        )
+
+        # Trigger suggest_constraints and verify custom prompts were passed in
+        self.client.post("/api/project/load", json={"input_dir": str(self.img_dir)})
+        self.client.post(
+            "/api/queue/single",
+            json={"filename": "shot_1.png", "action": "suggest_constraints"},
+        )
+        self._wait_idle()
+        self.assertEqual(self.mock_strata.last_suggest_prompts["action_system_prompt"], "自定义动作指令XYZ")
+        self.assertEqual(self.mock_strata.last_suggest_prompts["dialogue_system_prompt"], "自定义台词指令ABC")
+
+        # Reset both back to defaults
+        self.assertEqual(self.client.post("/api/action-suggester-prompt/reset").status_code, 200)
+        self.assertEqual(self.client.post("/api/dialogue-suggester-prompt/reset").status_code, 200)
 
 
 if __name__ == "__main__":
