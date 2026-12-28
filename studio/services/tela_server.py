@@ -193,11 +193,23 @@ def _file_to_data_uri(raw_path: str) -> tuple[str | None, str]:
         return None, f"读取参考图片失败：{exc}"
 
 
-def _normalize_serve_lora_spec(spec: str) -> str:
-    """Strips directory path separators from a `--lora` spec so `tela serve` accepts it."""
+def _normalize_serve_lora_spec(spec: str) -> tuple[str | None, str]:
+    """Returns `(normalized_lora, fallback_reason)` for `tela serve` HTTP API.
+
+    `tela serve` rejects any path separators in `lora` and only searches the flat
+    `models/loras/<name>` root. Bare names and direct `.../loras/<name>` paths
+    are normalized to `<name>[:mod]`; nested subdirectories fall back to CLI.
+    """
     path_part, mod_part = _parse_ref_path_and_suffix(spec)
-    bare = path_part.replace("\\", "/").rsplit("/", 1)[-1].strip()
-    return f"{bare}{mod_part}" if bare else ""
+    norm_path = path_part.replace("\\", "/").strip()
+    if "/" not in norm_path:
+        return (f"{norm_path}{mod_part}" if norm_path else None), ""
+    parts = [p for p in norm_path.split("/") if p]
+    bare = parts[-1] if parts else ""
+    parent = parts[-2].lower() if len(parts) >= 2 else ""
+    if bare and parent == "loras":
+        return f"{bare}{mod_part}", ""
+    return None, f"常驻模式暂不支持子目录或绝对路径 LoRA（{bare or spec}）"
 
 
 def _parse_ref_path_and_suffix(spec: str) -> tuple[str, str]:
@@ -291,9 +303,11 @@ def translate_tela_render_cmd_to_serve(
                 return None, None, [], None, "参数 --lora 缺少值"
             val = str(cmd[i + 1]).strip()
             if val and val.lower() != "none":
-                norm = _normalize_serve_lora_spec(val)
-                if norm:
-                    loras.append(norm)
+                norm_lora, lora_reason = _normalize_serve_lora_spec(val)
+                if lora_reason:
+                    return None, None, [], None, lora_reason
+                if norm_lora:
+                    loras.append(norm_lora)
             i += 2
             continue
 
