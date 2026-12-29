@@ -307,7 +307,7 @@ def compose_constraint_suggestion_prompts(
     ctx = "\n".join(context_parts) if context_parts else "（无额外输入，请完全根据图片内容发挥）"
 
     if tgt == "action":
-        markers = "\n".join(f"===ACTION_{i}===\n（第 {i} 条具体动作方案，1~2 句，30~80 字）" for i in range(1, n + 1))
+        markers = "\n".join(f"===ACTION_{i}===\n（第 {i} 条具体动作方案）" for i in range(1, n + 1))
         user_text = (
             f"请根据附带图片，生成 {n} 个明显不同方向的「动作限定」候选方案。\n\n"
             f"{ctx}\n\n严格按以下格式输出：\n{markers}"
@@ -319,7 +319,7 @@ def compose_constraint_suggestion_prompts(
             f"{ctx}\n\n严格按以下格式输出：\n{markers}"
         )
     else:
-        a_markers = "\n".join(f"===ACTION_{i}===\n（第 {i} 条具体动作方案，1~2 句，30~80 字）" for i in range(1, n + 1))
+        a_markers = "\n".join(f"===ACTION_{i}===\n（第 {i} 条具体动作方案）" for i in range(1, n + 1))
         d_markers = "\n".join(f"===DIALOGUE_{i}===\n（第 {i} 条自然口语台词，附简短语气提示）" for i in range(1, n + 1))
         user_text = (
             f"请根据附带图片，同时生成 {n} 个差异化的「动作限定」候选方案和 {n} 条差异化的「台词限定」候选方案。\n\n"
